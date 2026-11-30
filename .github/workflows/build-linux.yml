@@ -10,7 +10,17 @@ jobs:
     # failed on Debian 13 / Fedora with "GLIBC_2.43 not found". 24.04 (glibc 2.39)
     # still ships webkit2gtk-4.1 but runs on older distros. Do NOT bump to a newer
     # image without checking the oldest distro you want to support.
-    runs-on: ubuntu-24.04
+    #
+    # Two native builds (no cross-compilation): x86_64 on the standard runner and
+    # aarch64 on GitHub's free ARM64 runner (ubuntu-24.04-arm, same glibc 2.39).
+    # The aarch64 .deb targets ARM Linux such as Asahi/Debian on Apple-silicon Macs.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     arch: x86_64,  debarch: amd64, rpmarch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64, debarch: arm64, rpmarch: aarch64 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -138,10 +148,10 @@ jobs:
           # ---- run linuxdeploy + gtk plugin to populate & patch the AppDir --------
           mkdir -p "$RUNNER_TEMP/ld"
           ( cd "$RUNNER_TEMP/ld"
-            wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+            wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${{ matrix.arch }}.AppImage
             wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-gtk/raw/master/linuxdeploy-plugin-gtk.sh
-            chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-gtk.sh
-            ./linuxdeploy-x86_64.AppImage --appimage-extract >/dev/null
+            chmod +x linuxdeploy-${{ matrix.arch }}.AppImage linuxdeploy-plugin-gtk.sh
+            ./linuxdeploy-${{ matrix.arch }}.AppImage --appimage-extract >/dev/null
             cp linuxdeploy-plugin-gtk.sh squashfs-root/usr/bin/ )
           export PATH="$RUNNER_TEMP/ld/squashfs-root/usr/bin:$PATH"
           # linuxdeploy resolves each binary's NEEDED libs via the loader search path,
@@ -168,14 +178,14 @@ jobs:
           # ---- package with appimagetool + modern type2-runtime (no libfuse2) ----
           mkdir -p "$RUNNER_TEMP/ait" "$RUNNER_TEMP/artifacts"
           ( cd "$RUNNER_TEMP/ait"
-            wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-            chmod +x appimagetool-x86_64.AppImage
-            ./appimagetool-x86_64.AppImage --appimage-extract >/dev/null
-            wget -q https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -O runtime-x86_64 && chmod +x runtime-x86_64 || true )
-          RT="$RUNNER_TEMP/ait/runtime-x86_64"
+            wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage
+            chmod +x appimagetool-${{ matrix.arch }}.AppImage
+            ./appimagetool-${{ matrix.arch }}.AppImage --appimage-extract >/dev/null
+            wget -q https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${{ matrix.arch }} -O runtime-${{ matrix.arch }} && chmod +x runtime-${{ matrix.arch }} || true )
+          RT="$RUNNER_TEMP/ait/runtime-${{ matrix.arch }}"
           RTOPT=""; [ -s "$RT" ] && RTOPT="--runtime-file $RT"
-          ARCH=x86_64 "$RUNNER_TEMP/ait/squashfs-root/AppRun" $RTOPT \
-            "$APPDIR" "$RUNNER_TEMP/artifacts/Token2-Key-Manager-x86_64.AppImage"
+          ARCH=${{ matrix.arch }} "$RUNNER_TEMP/ait/squashfs-root/AppRun" $RTOPT \
+            "$APPDIR" "$RUNNER_TEMP/artifacts/Token2-Key-Manager-${{ matrix.arch }}.AppImage"
           ls -la "$RUNNER_TEMP/artifacts/" || true
 
       - name: Build .deb
@@ -227,7 +237,7 @@ jobs:
           Version: $VER
           Section: utils
           Priority: optional
-          Architecture: amd64
+          Architecture: ${{ matrix.debarch }}
           Maintainer: Token2 Sarl <info@token2.com>
           Homepage: https://www.token2.com
           Vcs-Browser: https://github.com/token2/librekeycompanion_desktop
@@ -291,7 +301,7 @@ jobs:
           EOF
           gzip -9n "$DOCDIR/changelog.Debian"
           chmod 0644 "$DOCDIR/copyright" "$DOCDIR/changelog.Debian.gz"
-          dpkg-deb --build --root-owner-group "$PKG" "$RUNNER_TEMP/artifacts/token2-key-manager_${VER}_amd64.deb"
+          dpkg-deb --build --root-owner-group "$PKG" "$RUNNER_TEMP/artifacts/token2-key-manager_${VER}_${{ matrix.debarch }}.deb"
           ls -la "$RUNNER_TEMP/artifacts/" || true
 
       - name: Build .rpm
@@ -321,7 +331,7 @@ jobs:
           fpm -s dir -t rpm \
             --name token2-key-manager \
             --version "$VER" --iteration 1 \
-            --architecture x86_64 \
+            --architecture ${{ matrix.rpmarch }} \
             --license BSD-2-Clause \
             --vendor "Token2 Sarl" \
             --maintainer "Token2 Sarl <info@token2.com>" \
@@ -335,13 +345,13 @@ jobs:
             --depends "(webkit2gtk4.1 or webkit2gtk3)" \
             --after-install "$RUNNER_TEMP/rpm-after-install.sh" \
             -C "$PKG" \
-            -p "$RUNNER_TEMP/artifacts/token2-key-manager-${VER}-1.x86_64.rpm" \
+            -p "$RUNNER_TEMP/artifacts/token2-key-manager-${VER}-1.${{ matrix.rpmarch }}.rpm" \
             opt usr
           ls -la "$RUNNER_TEMP/artifacts/" || true
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: token2-key-manager-linux
+          name: token2-key-manager-linux-${{ matrix.debarch }}
           path: ${{ runner.temp }}/artifacts/**
           if-no-files-found: warn
