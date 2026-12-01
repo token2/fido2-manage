@@ -73,7 +73,12 @@ jobs:
         run: |
           set -e
           git clone --depth 1 -b v0.11.0 https://github.com/PJK/libcbor /tmp/libcbor
+          # libcbor 0.11's cmake_minimum_required predates CMake 3.5; CMake 4.x
+          # removed that compatibility. Set the policy floor both as an env var and
+          # a -D so the ancient minimum is accepted.
+          export CMAKE_POLICY_VERSION_MINIMUM=3.5
           cmake -S /tmp/libcbor -B /tmp/libcbor/build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
             -DCMAKE_INSTALL_PREFIX=/tmp/cbor -DWITH_EXAMPLES=OFF -DBUILD_SHARED_LIBS=ON
           cmake --build /tmp/libcbor/build -j"$(sysctl -n hw.ncpu)"
