@@ -5,51 +5,114 @@ on:
 
 jobs:
   build:
+    # macos-latest is Apple Silicon (arm64). GitHub retired the Intel macos-13
+    # runner, so we CROSS-build the x86_64 slice here and lipo everything into a
+    # single universal2 binary that runs on both Apple Silicon and Intel Macs
+    # (e.g. a 2019 iMac on Sequoia). The pure-Rust lipo trick (cf. keyroost) is
+    # not enough on its own: this app links native C libraries (libt2piv,
+    # libfido2, OpenSSL), so those must be built universal first, then the Rust
+    # binaries are built per-arch and lipo'd — same final step as keyroost.
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
 
-      - name: System dependencies
+      - name: Host build tools
         run: |
-          brew install openssl@3 cmake libcbor gengetopt check || true
-          # PC/SC is provided by the macOS system framework; no extra install needed.
+          # cmake + gengetopt run on the host (arch-independent codegen/driver).
+          # OpenSSL and libcbor are built universal from source below, NOT from
+          # Homebrew (Homebrew only ships the host arch). PC/SC is a system
+          # framework; nothing to install for it.
+          brew install cmake gengetopt || true
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: token2-piv-gui/src-tauri
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked || true
-
-      - name: Build libt2piv + GUI
+      - name: Build universal OpenSSL 3 (arm64 + x86_64 -> lipo)
         run: |
           set -e
-          # Pin OpenSSL 3: the macOS runner now defaults to openssl@4 (4.x), which
-          # removed EVP_MD_meth_dup/_free that libfido2 1.15.0 uses. Force the exact
-          # openssl@3 paths so CMake's FindOpenSSL can't auto-pick openssl@4.
-          brew install openssl@3 || true
-          OSSL="$(brew --prefix openssl@3)"
-          [ -n "$OSSL" ] && [ -d "$OSSL/include/openssl" ] || { echo "ERROR: openssl@3 not found"; exit 1; }
-          export OPENSSL_ROOT_DIR="$OSSL"
-          export PKG_CONFIG_PATH="$OSSL/lib/pkgconfig:$PKG_CONFIG_PATH"
+          OSSL_VER=3.3.2
+          curl -fsSL -o /tmp/openssl.tar.gz \
+            "https://github.com/openssl/openssl/releases/download/openssl-${OSSL_VER}/openssl-${OSSL_VER}.tar.gz"
+          mkdir -p /tmp/osslsrc && tar -xzf /tmp/openssl.tar.gz -C /tmp/osslsrc --strip-components=1
+          build_ossl() {  # $1 arm64|x86_64   $2 Configure target
+            ( cd /tmp/osslsrc
+              make clean >/dev/null 2>&1 || true
+              ./Configure "$2" --prefix="/tmp/ossl-$1" --openssldir="/tmp/ossl-$1" \
+                shared no-tests -mmacosx-version-min=11.0
+              make -j"$(sysctl -n hw.ncpu)"
+              make install_sw )
+          }
+          build_ossl arm64  darwin64-arm64-cc
+          build_ossl x86_64 darwin64-x86_64-cc
+          # lipo the two single-arch dylibs into one universal prefix (/tmp/ossl)
+          mkdir -p /tmp/ossl/lib
+          cp -R /tmp/ossl-arm64/include /tmp/ossl/include
+          cp -R /tmp/ossl-arm64/lib/pkgconfig /tmp/ossl/lib/ 2>/dev/null || true
+          for lib in libcrypto libssl; do
+            A="$(ls /tmp/ossl-arm64/lib/${lib}.*.dylib  | head -1)"
+            X="$(ls /tmp/ossl-x86_64/lib/${lib}.*.dylib | head -1)"
+            base="$(basename "$A")"
+            lipo -create "$A" "$X" -output "/tmp/ossl/lib/$base"
+            ln -sf "$base" "/tmp/ossl/lib/${lib}.dylib"
+            install_name_tool -id "/tmp/ossl/lib/$base" "/tmp/ossl/lib/$base" 2>/dev/null || true
+          done
+          # point libssl at the universal libcrypto next to it
+          CRYB="$(basename "$(ls /tmp/ossl/lib/libcrypto.*.dylib | head -1)")"
+          OLD="$(otool -L /tmp/ossl/lib/libssl.*.dylib | awk '/libcrypto/{print $1; exit}')"
+          [ -n "$OLD" ] && install_name_tool -change "$OLD" "/tmp/ossl/lib/$CRYB" /tmp/ossl/lib/libssl.*.dylib || true
+          lipo -info /tmp/ossl/lib/libcrypto*.dylib /tmp/ossl/lib/libssl*.dylib
+
+      - name: Build universal libcbor
+        run: |
+          set -e
+          git clone --depth 1 -b v0.11.0 https://github.com/PJK/libcbor /tmp/libcbor
+          cmake -S /tmp/libcbor -B /tmp/libcbor/build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_INSTALL_PREFIX=/tmp/cbor -DWITH_EXAMPLES=OFF -DBUILD_SHARED_LIBS=ON
+          cmake --build /tmp/libcbor/build -j"$(sysctl -n hw.ncpu)"
+          cmake --install /tmp/libcbor/build
+          lipo -info /tmp/cbor/lib/libcbor*.dylib || true
+
+      - name: Build libt2piv + libfido2 + GUI (universal)
+        run: |
+          set -e
+          OSSL=/tmp/ossl
           OSSL_FLAGS="-DOPENSSL_ROOT_DIR=$OSSL -DOPENSSL_INCLUDE_DIR=$OSSL/include -DOPENSSL_CRYPTO_LIBRARY=$OSSL/lib/libcrypto.dylib -DOPENSSL_SSL_LIBRARY=$OSSL/lib/libssl.dylib"
-          cmake -S token2-piv-tool -B /tmp/t2build -DCMAKE_BUILD_TYPE=Release -DGENERATE_MAN_PAGES=OFF $OSSL_FLAGS
+          ARCHS="-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"
+          export PKG_CONFIG_PATH="$OSSL/lib/pkgconfig:/tmp/cbor/lib/pkgconfig:$PKG_CONFIG_PATH"
+          # --- our PIV library + CLI tools (one universal cmake build) ----------
+          cmake -S token2-piv-tool -B /tmp/t2build -DCMAKE_BUILD_TYPE=Release -DGENERATE_MAN_PAGES=OFF $ARCHS $OSSL_FLAGS
           cmake --build /tmp/t2build --target t2piv_shared -j"$(sysctl -n hw.ncpu)"
           cmake --build /tmp/t2build -j"$(sysctl -n hw.ncpu)" || true   # CLI tools too
+          # --- libfido2 (universal), with our token2 APDU patch -----------------
           git clone --depth 1 --branch 1.15.0 https://github.com/Yubico/libfido2 /tmp/libfido2
           ( cd /tmp/libfido2 && git apply --ignore-whitespace "$GITHUB_WORKSPACE/libfido2-token2.patch" )
-          cmake -S /tmp/libfido2 -B /tmp/libfido2/build -DBUILD_TOOLS=OFF -DBUILD_EXAMPLES=OFF -DUSE_PCSC=ON $OSSL_FLAGS
+          cmake -S /tmp/libfido2 -B /tmp/libfido2/build -DBUILD_TOOLS=OFF -DBUILD_EXAMPLES=OFF -DUSE_PCSC=ON \
+            $ARCHS $OSSL_FLAGS -DCMAKE_PREFIX_PATH=/tmp/cbor
           cmake --build /tmp/libfido2/build --target fido2_shared -j"$(sysctl -n hw.ncpu)"
+          # --- GUI + fido2-manage: build each arch, then lipo (cf. keyroost) ----
           export T2PIV_LIB_DIR=/tmp/t2build/lib FIDO2_LIB_DIR=/tmp/libfido2/build/src
           cd token2-piv-gui/src-tauri
-          mkdir -p libs
-          cp /tmp/t2build/lib/libt2piv.dylib libs/ 2>/dev/null || cp /tmp/t2build/lib/libt2piv.*dylib libs/ 2>/dev/null || true
-          cp /tmp/libfido2/build/src/libfido2.dylib libs/ 2>/dev/null || cp /tmp/libfido2/build/src/libfido2.*dylib libs/ 2>/dev/null || true
-          # ensure the resource glob always matches something
-          touch libs/.keep
-          cargo build --release --bin token2-key-manager --bin fido2-manage
+          mkdir -p libs; touch libs/.keep
+          cp /tmp/t2build/lib/libt2piv*.dylib libs/ 2>/dev/null || true
+          cp /tmp/libfido2/build/src/libfido2*.dylib libs/ 2>/dev/null || true
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --target "$t" --bin token2-key-manager --bin fido2-manage
+          done
+          mkdir -p target/release
+          for b in token2-key-manager fido2-manage; do
+            lipo -create -output "target/release/$b" \
+              "target/aarch64-apple-darwin/release/$b" \
+              "target/x86_64-apple-darwin/release/$b"
+          done
+          lipo -info target/release/token2-key-manager target/release/fido2-manage
 
       - name: Stage portable folder
         if: always()
@@ -72,7 +135,7 @@ jobs:
           # rewrite that reference to @loader_path. Repeat until nothing new copies.
           is_system() { case "$1" in /usr/lib/*|/System/*) return 0;; *) return 1;; esac; }
           # candidate search dirs for resolving '*'-globbed or @rpath deps
-          SEARCH="/opt/homebrew/lib /opt/homebrew/opt/*/lib /usr/local/lib /tmp/t2build/lib /tmp/libfido2/build/src"
+          SEARCH="/tmp/ossl/lib /tmp/cbor/lib /tmp/t2build/lib /tmp/libfido2/build/src /opt/homebrew/lib /opt/homebrew/opt/*/lib /usr/local/lib"
           resolve() { # $1 = dependency path as recorded; echo a real file or nothing
             local d="$1" b; b="$(basename "$d")"
             if [ -f "$d" ]; then echo "$d"; return; fi
