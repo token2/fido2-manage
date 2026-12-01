@@ -58,6 +58,11 @@ jobs:
           mkdir -p /tmp/ossl/lib
           cp -R /tmp/ossl-arm64/include /tmp/ossl/include
           cp -R /tmp/ossl-arm64/lib/pkgconfig /tmp/ossl/lib/ 2>/dev/null || true
+          # libt2piv and libfido2 find OpenSSL via pkg-config, NOT the -DOPENSSL_*
+          # flags. The copied .pc files still hard-code prefix=/tmp/ossl-arm64, so
+          # pkg-config would hand back the arm64-only libs and the x86_64 slice fails
+          # to link. Repoint them at the universal prefix.
+          sed -i '' -e 's#^prefix=.*#prefix=/tmp/ossl#' -e 's#/tmp/ossl-arm64#/tmp/ossl#g' /tmp/ossl/lib/pkgconfig/*.pc 2>/dev/null || true
           for lib in libcrypto libssl; do
             A="$(ls /tmp/ossl-arm64/lib/${lib}.*.dylib  | head -1)"
             X="$(ls /tmp/ossl-x86_64/lib/${lib}.*.dylib | head -1)"
