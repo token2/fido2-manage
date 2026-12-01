@@ -25,7 +25,10 @@ jobs:
           # OpenSSL and libcbor are built universal from source below, NOT from
           # Homebrew (Homebrew only ships the host arch). PC/SC is a system
           # framework; nothing to install for it.
-          brew install cmake gengetopt || true
+          # 'check' is only needed so libfido2's test subdir can CONFIGURE; we build
+          # just fido2_shared (never the tests), so host-arch check is fine and is
+          # never linked into the universal library.
+          brew install cmake gengetopt check || true
 
       - uses: dtolnay/rust-toolchain@stable
         with:
