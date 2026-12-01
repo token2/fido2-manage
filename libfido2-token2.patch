@@ -341,3 +341,19 @@ index d7bd6c6..21defd8 100644
  	fido_log_xxd(dev->rx_buf, dev->rx_len, "%s: read", __func__);
  
  	return (int)len;
+diff --git a/src/hid_unix.c b/src/hid_unix.c
+--- a/src/hid_unix.c
++++ b/src/hid_unix.c
+@@ -3,8 +3,12 @@
+  * Use of this source code is governed by a BSD-style
+  * license that can be found in the LICENSE file.
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#if defined(__FreeBSD__)
++#undef _POSIX_C_SOURCE
++#endif
++
+ #include <sys/stat.h>
+ 
+ #include <errno.h>
