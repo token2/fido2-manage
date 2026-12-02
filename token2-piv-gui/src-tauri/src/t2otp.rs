@@ -1240,7 +1240,7 @@ fn capture_screens() -> R<Vec<Capture>> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn capture_screens() -> R<Vec<Capture>> {
     Err("screen scan isn't available on this build; use 'Scan from image file' instead".into())
 }
