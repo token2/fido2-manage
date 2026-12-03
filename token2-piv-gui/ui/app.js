@@ -674,7 +674,14 @@ let caps = { piv: true, oath: true, token2_otp: true, fido: true, openpgp: true 
 let t2Only = true; // show only Token2 devices by default
 let isElevated = false;
 let envOs = "", envPrivileged = false;
-invoke("fido_environment").then((e) => { isElevated = !!e.elevated; envOs = e.os || ""; envPrivileged = !!e.privileged; }).catch(() => {});
+invoke("fido_environment").then((e) => { isElevated = !!e.elevated; envOs = e.os || ""; envPrivileged = !!e.privileged; maybeShowAdminWarning(); }).catch(() => {});
+// On Windows, warn once per session when not running elevated: full FIDO2
+// management needs admin rights (some features are unavailable to a standard user).
+function maybeShowAdminWarning() {
+  const b = document.getElementById("admin-warning"); if (!b) return;
+  let dismissed = false; try { dismissed = sessionStorage.getItem("adminWarnDismissed") === "1"; } catch (_) {}
+  b.hidden = !(envOs === "windows" && !isElevated && !dismissed);
+}
 function isToken2(d) { return /token2/i.test((d.product || "") + (d.manufacturer || "")) || d.vendor_id === 0x349e; }
 let oathInfo = null;
 let t2Info = null;   // Token2 OTP applet session
@@ -1780,6 +1787,7 @@ $$(".actions").forEach((n) => (n.hidden = true));
 
 let _capsForKey = "";  // cache the probe result per inserted key
 $("#pcsc-warning-dismiss") && $("#pcsc-warning-dismiss").addEventListener("click", () => { const b=$("#pcsc-warning"); if(b) b.hidden=true; try{ sessionStorage.setItem("pcscWarnDismissed","1"); }catch(_){} });
+$("#admin-warning-dismiss") && $("#admin-warning-dismiss").addEventListener("click", () => { const b=$("#admin-warning"); if(b) b.hidden=true; try{ sessionStorage.setItem("adminWarnDismissed","1"); }catch(_){} });
 async function checkPcscHealth() {
   // Only meaningful where PC/SC is the transport for FIDO/PIV. If the service is
   // down, those applets silently vanish; show an actionable banner.
