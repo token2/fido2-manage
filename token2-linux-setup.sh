@@ -2,7 +2,7 @@
 #
 # token2-linux-setup.sh
 # ---------------------
-# One-stop Linux setup for Token2 Companion Keyroost. Run it once and it makes
+# One-stop Linux setup for Token2 Companion, fido2-manage, Keyroost etc. Run it once and it makes
 # everything the app needs work, across major distros:
 #
 #   1. installs the smart-card service (pcscd) + CCID driver if missing,
