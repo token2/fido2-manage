@@ -115,6 +115,31 @@ The **AppImage** additionally needs **`libfuse2`** on Ubuntu 24.04+:
 …or run it without FUSE: `./Token2-Key-Manager-x86_64.AppImage --appimage-extract-and-run`.
 The `.deb` avoids both requirements.
 
+### libccid notes
+
+FIDO2 / passkeys work out of the box. The other features — **PIV, OpenPGP, and
+on-device OTP** — use the smart-card channel, which needs a quick **one-time setup**.
+The included [`token2-linux-setup.sh`](token2-linux-setup.sh) does it for you:
+
+    ./token2-linux-setup.sh
+
+These features need **libccid 1.7.0+** to recognise your key. Stable distros (Mint,
+Ubuntu LTS, Debian stable) still ship an older driver (1.5.x), so the script registers
+your key with the installed driver automatically; on newer systems it simply confirms
+everything and skips that step.
+
+What the script does — each step checks whether it's actually needed first, so
+re-running is safe and quick, and it uses `sudo` only for the system steps (run it as
+your normal user, not root):
+
+- installs the smart-card service (`pcscd`) and the CCID driver if missing — supports
+  `apt`, `dnf`/`yum`, `pacman` and `zypper`;
+- enables and starts `pcscd`;
+- registers recent Token2 keys with the CCID driver when the installed libccid is
+  older than 1.7.0, so PIV / OpenPGP / OTP work on LTS / stable distros too;
+- installs a udev rule so your user can reach the key without `sudo`;
+- marks the AppImage executable (when you pass its path).
+
 ## Building from source
 
 ### Windows (one command)
