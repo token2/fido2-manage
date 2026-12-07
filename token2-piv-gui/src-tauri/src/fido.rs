@@ -846,7 +846,9 @@ unsafe fn list_passkeys_ptr(d: *mut fido_dev_t, p: &Option<CString>, used_pin: b
                         display_name: cstr(fido_cred_display_name(c)),
                         user_id: if uidp.is_null() { String::new() } else { hex::encode(std::slice::from_raw_parts(uidp, uidl)) },
                         protection: fido_cred_prot(c),
-                        key_type: match fido_cred_type(c) { -7 => "ES256", -8 => "EdDSA", -257 => "RS256", -47 => "ES256K", t => return Err(format!("unknown key type {t}")) }.into(),
+                        // ML-DSA-* are the COSE early allocations (-48/-49/-50, 2025-04-24);
+                        // added for forward compatibility - unverified against hardware.
+                        key_type: match fido_cred_type(c) { -7 => "ES256".into(), -8 => "EdDSA".into(), -35 => "ES384".into(), -36 => "ES512".into(), -48 => "ML-DSA-44".into(), -49 => "ML-DSA-65".into(), -50 => "ML-DSA-87".into(), -257 => "RS256".into(), -47 => "ES256K".into(), t => format!("alg {t}") },
                     });
                 }
             }
