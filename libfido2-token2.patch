@@ -1,8 +1,52 @@
+diff --git a/src/cbor.c b/src/cbor.c
+index b242cfa..e542136 100644
+--- a/src/cbor.c
++++ b/src/cbor.c
+@@ -1022,7 +1022,14 @@ get_cose_alg(const cbor_item_t *item, int *cose_alg)
+ 		break;
+ 	default:
+ 		fido_log_debug("%s: unknown alg %d", __func__, cose_key.alg);
+-
++		/*
++		 * Token2: record the real algorithm id even for algorithms we
++		 * cannot decode (e.g. ES512 / P-521, or post-quantum ML-DSA), so
++		 * tolerant callers (credman enumeration) can still identify and
++		 * manage the credential. The return value is unchanged (-1), so
++		 * every existing caller behaves exactly as before.
++		 */
++		*cose_alg = cose_key.alg;
+ 		return (-1);
+ 	}
+ 
 diff --git a/src/credman.c b/src/credman.c
-index 898de14..5981dae 100644
+index 898de14..f405800 100644
 --- a/src/credman.c
 +++ b/src/credman.c
-@@ -444,7 +444,15 @@ credman_get_rk_wait(fido_dev_t *dev, const char *rp_id, fido_credman_rk_t *rk,
+@@ -282,8 +282,21 @@ credman_parse_rk(const cbor_item_t *key, const cbor_item_t *val, void *arg)
+ 		return (cbor_decode_cred_id(val, &cred->attcred.id));
+ 	case 8:
+ 		if (cbor_decode_pubkey(val, &cred->attcred.type,
+-		    &cred->attcred.pubkey) < 0)
+-			return (-1);
++		    &cred->attcred.pubkey) < 0) {
++			/*
++			 * Token2: tolerate a credential whose COSE public-key
++			 * algorithm this libfido2 cannot decode (e.g. ES512 /
++			 * P-521, or post-quantum ML-DSA). get_cose_alg() has
++			 * recorded the real algorithm id in attcred.type, and the
++			 * credential id was already parsed (case 7), so keep the
++			 * entry and continue instead of failing the WHOLE
++			 * enumeration for the relying party. The credential still
++			 * lists (with its algorithm) and can be deleted; only its
++			 * public key is unavailable.
++			 */
++			cred->type = cred->attcred.type;
++			return (0);
++		}
+ 		cred->type = cred->attcred.type; /* XXX */
+ 		return (0);
+ 	case 10:
+@@ -444,7 +457,15 @@ credman_get_rk_wait(fido_dev_t *dev, const char *rp_id, fido_credman_rk_t *rk,
  	rp_dgst.ptr = dgst;
  	rp_dgst.len = sizeof(dgst);
  
@@ -20,7 +64,7 @@ index 898de14..5981dae 100644
  	    (r = credman_rx_rk(dev, rk, ms)) != FIDO_OK)
  		return (r);
 diff --git a/src/dev.c b/src/dev.c
-index e9e26e7..879de35 100644
+index e9e26e7..6a703b5 100644
 --- a/src/dev.c
 +++ b/src/dev.c
 @@ -364,6 +364,37 @@ fido_dev_cancel(fido_dev_t *dev)
@@ -109,6 +153,21 @@ index ef1d3d3..6286b72 100644
  int fido_dev_close(fido_dev_t *);
  int fido_dev_get_assert(fido_dev_t *, fido_assert_t *, const char *);
  int fido_dev_get_cbor_info(fido_dev_t *, fido_cbor_info_t *);
+diff --git a/src/hid_unix.c b/src/hid_unix.c
+index e53882d..d218c9c 100644
+--- a/src/hid_unix.c
++++ b/src/hid_unix.c
+@@ -5,6 +5,10 @@
+  * SPDX-License-Identifier: BSD-2-Clause
+  */
+ 
++#if defined(__FreeBSD__)
++#undef _POSIX_C_SOURCE
++#endif
++
+ #include <sys/stat.h>
+ 
+ #include <errno.h>
 diff --git a/src/nfc.c b/src/nfc.c
 index 2e97d5f..f250cc0 100644
 --- a/src/nfc.c
@@ -341,19 +400,3 @@ index d7bd6c6..21defd8 100644
  	fido_log_xxd(dev->rx_buf, dev->rx_len, "%s: read", __func__);
  
  	return (int)len;
-diff --git a/src/hid_unix.c b/src/hid_unix.c
---- a/src/hid_unix.c
-+++ b/src/hid_unix.c
-@@ -3,8 +3,12 @@
-  * Use of this source code is governed by a BSD-style
-  * license that can be found in the LICENSE file.
-  * SPDX-License-Identifier: BSD-2-Clause
-  */
- 
-+#if defined(__FreeBSD__)
-+#undef _POSIX_C_SOURCE
-+#endif
-+
- #include <sys/stat.h>
- 
- #include <errno.h>
