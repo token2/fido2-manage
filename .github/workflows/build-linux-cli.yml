@@ -1,0 +1,119 @@
+name: Build Linux CLI (old glibc)
+
+# A CLI-only build (fido2-manage + token2-piv-tool, no GUI) for OLD servers.
+# The normal Build Linux job runs on ubuntu-24.04 (glibc 2.39), so its binaries
+# need glibc 2.39+. The CLI has no WebKit/GTK dependency, so it can be built on a
+# much older base. This builds inside a Debian 11 container (glibc 2.31), which
+# covers Ubuntu 20.04/22.04, Debian 11/12, RHEL/Rocky/Alma 9, etc. Debian 11 is
+# the practical floor: older bases (manylinux glibc 2.17) can't run GitHub's
+# Node20 actions. OpenSSL (1.1.1) and libcbor are bundled, libfido2 is linked
+# statically, so at runtime the server needs only glibc 2.31+ and libpcsclite
+# (which it already has wherever pcscd runs).
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    container: debian:11
+    timeout-minutes: 60
+    steps:
+      - name: Container build tools
+        run: |
+          set -e
+          apt-get update
+          # git first so actions/checkout can use it; no gtk/webkit here.
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            git curl ca-certificates build-essential cmake pkg-config \
+            libpcsclite-dev libssl-dev libcbor-dev zlib1g-dev libudev-dev check
+          # record the glibc floor this build will impose
+          ldd --version | head -1
+
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          set -e
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build libt2piv + libfido2 + fido2-manage (CLI only)
+        run: |
+          set -e
+          export PATH="$HOME/.cargo/bin:$PATH"
+          # our PIV library + CLI tools
+          cmake -S token2-piv-tool -B /tmp/t2build -DCMAKE_BUILD_TYPE=Release -DGENERATE_MAN_PAGES=OFF
+          cmake --build /tmp/t2build --target t2piv_shared -j"$(nproc)"
+          cmake --build /tmp/t2build -j"$(nproc)" || true   # CLI tools too
+          # libfido2 with the Token2 CCID-tunnel patch, built STATIC (same as the
+          # main Linux build) so no system libfido2 can shadow it.
+          rm -rf /tmp/libfido2
+          git clone --depth 1 --branch 1.15.0 https://github.com/Yubico/libfido2 /tmp/libfido2
+          ( cd /tmp/libfido2 && git apply --ignore-whitespace "$GITHUB_WORKSPACE/libfido2-token2.patch" )
+          grep -q fido_dev_token2_apdu /tmp/libfido2/src/dev.c || { echo "ERROR: token2_apdu not in dev.c"; exit 1; }
+          cmake -S /tmp/libfido2 -B /tmp/libfido2/build -DBUILD_TOOLS=OFF -DBUILD_EXAMPLES=OFF -DUSE_PCSC=ON -DBUILD_STATIC_LIBS=ON -DBUILD_SHARED_LIBS=OFF
+          cmake --build /tmp/libfido2/build --target fido2 -j"$(nproc)"
+          nm /tmp/libfido2/build/src/libfido2.a | grep -q fido_dev_token2_apdu || { echo "ERROR: symbol not in static lib"; exit 1; }
+          export T2PIV_LIB_DIR=/tmp/t2build/lib FIDO2_LIB_DIR=/tmp/libfido2/build/src FIDO2_LINK_STATIC=1 FIDO2_LIB_NAME=fido2
+          cd token2-piv-gui/src-tauri
+          mkdir -p libs && touch libs/.keep
+          # $ORIGIN rpath so the bundled libs next to the binary win at runtime.
+          RUSTFLAGS="-C link-arg=-Wl,-rpath,\$ORIGIN" cargo build --release --bin fido2-manage
+
+      - name: Stage portable tarball
+        run: |
+          set -e
+          OUT="$RUNNER_TEMP/artifacts"
+          DIR="$OUT/token2-cli"
+          mkdir -p "$DIR"
+          cp token2-piv-gui/src-tauri/target/release/fido2-manage "$DIR/"
+          for f in /tmp/t2build/tool/token2-piv-tool /tmp/t2build/tool/*piv-tool; do
+            [ -f "$f" ] && cp "$f" "$DIR/token2-piv-tool" && break
+          done
+          cp /tmp/t2build/lib/libt2piv.so* "$DIR/" 2>/dev/null || true
+          chmod +x "$DIR/fido2-manage" "$DIR/token2-piv-tool" 2>/dev/null || true
+          # bundle non-system shared deps (OpenSSL 1.1.1, cbor, t2piv) so the CLI
+          # runs on hosts that ship only OpenSSL 3. Do NOT bundle libpcsclite - it
+          # is version-coupled with the running pcscd and is present on every host
+          # that has pcscd; let it resolve to the system copy. libfido2 is static.
+          for bin in "$DIR/fido2-manage" "$DIR/token2-piv-tool"; do
+            [ -f "$bin" ] || continue
+            ldd "$bin" 2>/dev/null | awk '/=> \//{print $3}' \
+              | grep -Ei "t2piv|cbor|crypto|ssl" \
+              | xargs -r -I{} cp -L {} "$DIR/" 2>/dev/null || true
+          done
+          # libt2piv's own deps too (it links OpenSSL/cbor)
+          ldd "$DIR"/libt2piv.so* 2>/dev/null | awk '/=> \//{print $3}' \
+            | grep -Ei "cbor|crypto|ssl" \
+            | xargs -r -I{} cp -L {} "$DIR/" 2>/dev/null || true
+          # convenience launcher (binaries already carry an $ORIGIN rpath, so
+          # running them directly also works)
+          printf '%s\n' '#!/bin/sh' 'HERE="$(dirname "$(readlink -f "$0")")"' 'export LD_LIBRARY_PATH="$HERE:$LD_LIBRARY_PATH"' 'exec "$HERE/fido2-manage" "$@"' > "$DIR/run.sh"
+          chmod +x "$DIR/run.sh"
+          cat > "$DIR/README.txt" <<'TXT'
+          Token2 fido2-manage - CLI build for older Linux (glibc 2.31+, e.g. Ubuntu
+          20.04/22.04, Debian 11/12, RHEL/Rocky/Alma 9).
+
+          Requires only the PC/SC service on the host:
+              sudo apt install pcscd libpcsclite1   # Debian/Ubuntu
+              sudo dnf install pcsc-lite             # RHEL/Fedora
+              sudo systemctl enable --now pcscd
+
+          Run it with ./run.sh (or ./fido2-manage directly):
+              ./run.sh -list
+          TXT
+          ls -la "$DIR"
+          tar -C "$OUT" -czf "$OUT/token2-fido2-manage-linux-${{ matrix.arch }}-glibc2.31.tar.gz" token2-cli
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: token2-fido2-manage-linux-${{ matrix.arch }}-glibc2.31
+          path: ${{ runner.temp }}/artifacts/*.tar.gz
+          if-no-files-found: error
