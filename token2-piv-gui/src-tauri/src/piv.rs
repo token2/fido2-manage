@@ -398,6 +398,35 @@ impl Piv {
         rc_to_result(unsafe { t2piv_set_mgmkey3(self.state, key.as_ptr(), key.len(), algorithm, touch) })
     }
 
+    /// Store the management key (Admin PIN) PIN-protected, the way the Companion app does:
+    /// the key is written into the PIN-protected data object and the PROTECTED_MGM flag is
+    /// set, so verifying the user PIN unlocks it on every later session. Requires the
+    /// CURRENT management key to be authenticated first. Uses ALGO_AUTO, so the cipher
+    /// matches whatever the card expects.
+    pub fn set_protected_mgm(&self, key: &[u8]) -> Result<()> {
+        if key.len() > 32 {
+            return Err("management key too long".into());
+        }
+        let mut mgm = t2piv_mgm::default();
+        mgm.len = key.len();
+        mgm.data[..key.len()].copy_from_slice(key);
+        rc_to_result(unsafe { t2piv_util_set_protected_mgm(self.state, &mut mgm) })
+    }
+
+    /// Retrieve the PIN-protected management key, if the card stores one. The user PIN must
+    /// already be verified in this session. Returns None when the card is not in
+    /// PIN-protected mode (or the object cannot be read).
+    pub fn protected_mgm(&self) -> Option<Vec<u8>> {
+        let mut mgm = t2piv_mgm::default();
+        if unsafe { t2piv_util_get_protected_mgm(self.state, &mut mgm) } == T2PIV_OK {
+            let n = mgm.len.min(mgm.data.len());
+            if n > 0 {
+                return Some(mgm.data[..n].to_vec());
+            }
+        }
+        None
+    }
+
     pub fn slot_metadata(&self, slot: u8) -> Result<SlotMeta> {
         let mut buf = vec![0u8; 2048];
         let mut len = buf.len();
