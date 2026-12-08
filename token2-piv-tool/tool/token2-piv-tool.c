@@ -2842,12 +2842,16 @@ int main(int argc, char *argv[]) {
           if(verbosity) {
             fprintf(stderr, "Authenticating since action '%s' needs that.\n", cmdline_parser_action_values[action]);
           }
-          /* Authenticate with the USER PIN, like the GUI: verifying the PIN unlocks
-             the (PIN-protected) management key on PIN+/PIV+ keys, and we then run
-             the management-key authentication transparently - the user never types a
-             hex management key. The raw management key is only needed for manual-mode
-             / enterprise cards and can still be supplied as hex with -k=<hex>. Use -P
-             <pin> to pass the PIN non-interactively. */
+          /* Authorise with the USER PIN, like the GUI. On Token2 keys, generating and
+             importing a private key are authorised by the user PIN alone, so the PIN
+             (verified below) is what actually gates those actions - the user never types
+             a hex management key. We still attempt management-key authentication right
+             after, transparently, so that actions which do need it (delete, write-object,
+             set-chuid/ccc, pin-retries, set-mgm-key, move-key) work on a factory card;
+             but if that attempt fails - e.g. the Admin PIN was changed and no -k was
+             given - we do NOT abort, because generate/import still succeed on the PIN.
+             Supply a custom management key with -k=<hex>, and use -P <pin> to pass the
+             PIN non-interactively. */
           {
             char pinbuf[8 + 2] = {0}; /* PIV PIN is up to 8 chars (+NUL, +potential \n) */
             char *pin = args_info.pin_arg;
@@ -2894,12 +2898,21 @@ int main(int argc, char *argv[]) {
             mgm_len = cfg.mgm_len;
           }
           if((rc = t2piv_authenticate2(state, mgm, mgm_len)) != T2PIV_OK) {
-            fprintf(stderr, "Failed authentication: %s. Check the PIN; for a card with a custom management key pass -k=<hex>.\n", t2piv_strerror(rc));
-            t2piv_done(state);
-            cmdline_parser_free(&args_info);
-            return EXIT_FAILURE;
-          }
-          if(verbosity) {
+            /* Management-key authentication failed - typically because the Admin PIN
+               (management key) was changed from the factory default and no -k=<hex>
+               was supplied. This is NOT fatal: on Token2 keys, generating and importing
+               a private key are authorised by the (already verified) user PIN alone, so
+               those actions still work even once the Admin PIN has been changed. Actions
+               that genuinely require the management key (delete, write-object,
+               set-chuid/ccc, pin-retries, set-mgm-key, move-key) will report their own
+               error from the device; pass -k=<hex> for those on a custom-key card.
+               A failed management-key authentication has no retry counter, so attempting
+               it here cannot lock the card. */
+            if(verbosity) {
+              fprintf(stderr, "Management-key authentication not available (%s); continuing with user-PIN authorization. "
+                              "For actions that need the management key, pass -k=<hex>.\n", t2piv_strerror(rc));
+            }
+          } else if(verbosity) {
             fprintf(stderr, "Successful application authentication.\n");
           }
           authed = true;
