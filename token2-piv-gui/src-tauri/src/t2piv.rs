@@ -29,7 +29,14 @@ impl Default for t2piv_metadata {
     }
 }
 
-#[repr(C)]
+// C: #pragma pack(1) typedef struct _t2piv_config { uint8_t puk_blocked;
+//    uint8_t puk_noblock_on_upgrade; uint32_t pin_last_changed;
+//    t2piv_config_mgm_type mgm_type; size_t mgm_len; uint8_t mgm_key[32]; }
+// The C struct is byte-PACKED, so the Rust binding must be packed too; a plain
+// repr(C) would pad after the two u8s and read mgm_type/mgm_len/mgm_key from the
+// wrong offsets. Read packed fields with ptr::read_unaligned (addr_of!), never by
+// a direct reference.
+#[repr(C, packed)]
 #[derive(Clone, Copy, Default)]
 pub struct t2piv_config {
     pub puk_blocked: u8,

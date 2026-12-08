@@ -1,4 +1,4 @@
-/*
+ /*
  * Copyright (c) 2014-2020 Yubico AB
  * All rights reserved.
  *

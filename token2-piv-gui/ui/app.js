@@ -761,6 +761,11 @@ function renderIdent() {
   if (envOs === "windows") setField("di-access", isElevated ? "Administrator" : "Standard user");
   else if (envPrivileged) setField("di-access", "root");
   else setField("di-access", "");
+  // Admin PIN (PIV management key) encryption type + how it is stored, when PIV is connected.
+  const mgmMode = info && (info.mgm_type === "protected" ? "PIN-protected"
+                         : info.mgm_type === "derived" ? "PIN-derived"
+                         : info.mgm_type === "manual" ? "manual" : "");
+  setField("di-mgm", info ? [info.mgm_algo, mgmMode].filter(Boolean).join(", ") : "");
 }
 function resetKeyPanels() {
   // hide only the per-page DETAIL boxes; the persistent identity header stays.

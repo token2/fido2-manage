@@ -213,6 +213,10 @@ impl Piv {
 
     pub fn info(&self, reader: &str) -> Result<KeyInfo> {
         let cfg = self.config().unwrap_or_default();
+        // t2piv_config is #[repr(C, packed)] - read fields via read_unaligned so we never
+        // form an unaligned reference.
+        let puk_blocked = unsafe { ptr::read_unaligned(ptr::addr_of!(cfg.puk_blocked)) };
+        let mgm_type = unsafe { ptr::read_unaligned(ptr::addr_of!(cfg.mgm_type)) };
         let mgm_meta = self.slot_metadata(0x9b).ok();
         Ok(KeyInfo {
             reader: reader.to_string(),
@@ -221,8 +225,8 @@ impl Piv {
             serial_full: self.serial_full(),
             model: crate::t2model::from_serial(&self.serial_full()),
             pin_retries: self.pin_retries().unwrap_or(-1),
-            puk_blocked: cfg.puk_blocked != 0,
-            mgm_type: match cfg.mgm_type {
+            puk_blocked: puk_blocked != 0,
+            mgm_type: match mgm_type {
                 0 => "manual",
                 1 => "derived",
                 2 => "protected",
