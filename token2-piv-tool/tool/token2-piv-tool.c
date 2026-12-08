@@ -1,4 +1,4 @@
- /*
+/*
  * Copyright (c) 2014-2020 Yubico AB
  * All rights reserved.
  *
@@ -2828,6 +2828,30 @@ int main(int argc, char *argv[]) {
           if(verbosity) {
             fprintf(stderr, "Authenticating since action '%s' needs that.\n", cmdline_parser_action_values[action]);
           }
+          /* Authenticate with the USER PIN, like the GUI: verifying the PIN unlocks
+             the (PIN-protected) management key on PIN+/PIV+ keys, and we then run
+             the management-key authentication transparently - the user never types a
+             hex management key. The raw management key is only needed for manual-mode
+             / enterprise cards and can still be supplied as hex with -k=<hex>. Use -P
+             <pin> to pass the PIN non-interactively. */
+          {
+            char pinbuf[8 + 2] = {0}; /* PIV PIN is up to 8 chars (+NUL, +potential \n) */
+            char *pin = args_info.pin_arg;
+            if(!args_info.pin_given) {
+              if(!read_pw("PIN", pinbuf, sizeof(pinbuf), false, args_info.stdin_input_flag)) {
+                fprintf(stderr, "Failed to read PIN.\n");
+                t2piv_done(state);
+                cmdline_parser_free(&args_info);
+                return EXIT_FAILURE;
+              }
+              pin = pinbuf;
+            }
+            if(!verify_pin(state, pin, false)) {
+              t2piv_done(state);
+              cmdline_parser_free(&args_info);
+              return EXIT_FAILURE;
+            }
+          }
           t2piv_config cfg = {0};
           if((rc = t2piv_util_get_config(state, &cfg)) != T2PIV_OK) {
             fprintf(stderr, "Failed to get config metadata: %s.\n", t2piv_strerror(rc));
@@ -2835,28 +2859,27 @@ int main(int argc, char *argv[]) {
             cmdline_parser_free(&args_info);
             return EXIT_FAILURE;
           }
-          if(cfg.mgm_type != T2PIV_CONFIG_MGM_PROTECTED) {
-            char keybuf[KEY_LEN * 2 + 2] = {0}; /* one extra byte for potential \n */
-            char *key_ptr = args_info.key_arg;
-            if(args_info.key_given && args_info.key_orig == NULL) {
-              if(!read_pw("Admin PIN", keybuf, sizeof(keybuf), false, args_info.stdin_input_flag)) {
-                fprintf(stderr, "Failed to read Admin PIN from stdin,\n");
-                t2piv_done(state);
-                cmdline_parser_free(&args_info);
-                return EXIT_FAILURE;
-              }
-              key_ptr = keybuf;
-            }
+          /* Pick the management key: PIN-unlocked (protected mode), an explicit
+             -k=<hex> (manual/enterprise), or NULL so libt2piv uses the factory
+             default. NULL is used whenever -k has no attached value. */
+          unsigned char *mgm = NULL;
+          size_t mgm_len = 0;
+          if(cfg.mgm_type == T2PIV_CONFIG_MGM_PROTECTED) {
+            mgm = cfg.mgm_key;
+            mgm_len = cfg.mgm_len;
+          } else if(args_info.key_given && args_info.key_orig != NULL) {
             cfg.mgm_len = sizeof(cfg.mgm_key);
-            if((rc = t2piv_hex_decode(key_ptr, strlen(key_ptr), cfg.mgm_key, &cfg.mgm_len)) != T2PIV_OK) {
-              fprintf(stderr, "Failed decoding key: %s.\n", t2piv_strerror(rc));
+            if((rc = t2piv_hex_decode(args_info.key_arg, strlen(args_info.key_arg), cfg.mgm_key, &cfg.mgm_len)) != T2PIV_OK) {
+              fprintf(stderr, "Failed decoding management key: %s.\n", t2piv_strerror(rc));
               t2piv_done(state);
               cmdline_parser_free(&args_info);
               return EXIT_FAILURE;
             }
+            mgm = cfg.mgm_key;
+            mgm_len = cfg.mgm_len;
           }
-          if((rc = t2piv_authenticate2(state, cfg.mgm_key, cfg.mgm_len)) != T2PIV_OK) {
-            fprintf(stderr, "Failed authentication with the application: %s.\n", t2piv_strerror(rc));
+          if((rc = t2piv_authenticate2(state, mgm, mgm_len)) != T2PIV_OK) {
+            fprintf(stderr, "Failed authentication: %s. Check the PIN; for a card with a custom management key pass -k=<hex>.\n", t2piv_strerror(rc));
             t2piv_done(state);
             cmdline_parser_free(&args_info);
             return EXIT_FAILURE;
