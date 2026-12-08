@@ -2675,7 +2675,6 @@ read_out:
 
 int main(int argc, char *argv[]) {
   struct gengetopt_args_info args_info;
-  const uint8_t mgm_algo[] = {T2PIV_ALGO_3DES, T2PIV_ALGO_AES128, T2PIV_ALGO_AES192, T2PIV_ALGO_AES256};
   t2piv_state *state;
   t2piv_rc rc;
   int verbosity;
@@ -2976,28 +2975,22 @@ int main(int argc, char *argv[]) {
           if((rc = t2piv_hex_decode(new_mgm_key, strlen(new_mgm_key), new_key.data, &new_key.len)) != T2PIV_OK) {
             fprintf(stderr, "Failed decoding new key: %s.\n", t2piv_strerror(rc));
             ret = EXIT_FAILURE;
-          } else if((rc = t2piv_set_mgmkey3(state, new_key.data, new_key.len, mgm_algo[args_info.new_key_algo_arg],
-                        get_touch_policy(args_info.touch_policy_arg))) != T2PIV_OK) {
-            fprintf(stderr, "Failed setting the new key: %s.\n", t2piv_strerror(rc));
-            if(args_info.touch_policy_arg != touch_policy__NULL) {
-              fprintf(stderr, " Maybe this touch policy or algorithm is not supported on this key?");
-            }
-            fprintf(stderr, "\n");
+          } else if((rc = t2piv_util_set_protected_mgm(state, &new_key)) != T2PIV_OK) {
+            /* Store the new Admin PIN (management key) PIN-PROTECTED, the way the Token2
+               Companion app does. The key is written into the PIN-protected data object
+               (5FC109) and the PROTECTED_MGM admin flag is set, so verifying the user PIN
+               unlocks the management key on every later session. This is what lets key
+               generation and certificate import keep working with the user PIN alone
+               after the Admin PIN has been changed: the applet requires the management
+               key for those writes (a PIN VERIFY is not enough - it answers SW 6982),
+               and PIN-protected storage is how the PIN authorises them. set_protected_mgm
+               uses ALGO_AUTO, so the cipher always matches what the card expects (3DES vs
+               AES is therefore irrelevant). Requires the CURRENT management key to be
+               authenticated first, which the shared auth block above has already done. */
+            fprintf(stderr, "Failed setting the new Admin PIN: %s.\n", t2piv_strerror(rc));
             ret = EXIT_FAILURE;
           } else {
-            fprintf(stderr, "Successfully set new Admin PIN.\n");
-            t2piv_config config = {0};
-            if((rc = t2piv_util_get_config(state, &config)) != T2PIV_OK) {
-              fprintf(stderr, "Failed reading configuration metadata: %s.\n", t2piv_strerror(rc));
-            } else {
-              if (config.mgm_type == T2PIV_CONFIG_MGM_PROTECTED) {
-                if((rc = t2piv_util_update_protected_mgm(state, &new_key)) != T2PIV_OK) {
-                  fprintf(stderr, "Failed updating PIN-protected Admin PIN metadata: %s.\n", t2piv_strerror(rc));
-                } else {
-                  fprintf(stderr, "Successfully updated PIN-protected Admin PIN metadata.\n");
-                }
-              }
-            }
+            fprintf(stderr, "Successfully set new Admin PIN (stored PIN-protected: the user PIN now authorises key generation and certificate import).\n");
           }
         }
         break;
