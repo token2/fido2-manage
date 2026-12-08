@@ -40,6 +40,22 @@ pub struct t2piv_config {
     pub mgm_key: [u8; 32],
 }
 
+// C: typedef struct _t2piv_mgm { size_t len; uint8_t data[32]; } t2piv_mgm;
+// size_t comes first and is 8-byte aligned, so there is no padding before data[]:
+// repr(C) matches the packed C layout exactly for this struct.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct t2piv_mgm {
+    pub len: usize,
+    pub data: [u8; 32],
+}
+
+impl Default for t2piv_mgm {
+    fn default() -> Self {
+        t2piv_mgm { len: 0, data: [0u8; 32] }
+    }
+}
+
 // algorithms
 pub const ALGO_3DES: u8 = 0x03;
 pub const ALGO_AES128: u8 = 0x08;
@@ -138,6 +154,11 @@ extern "C" {
     ) -> t2piv_rc;
     pub fn t2piv_authenticate2(state: *mut t2piv_state, key: *const u8, len: usize) -> t2piv_rc;
     pub fn t2piv_set_mgmkey3(state: *mut t2piv_state, new_key: *const u8, len: usize, algorithm: u8, touch: u8) -> t2piv_rc;
+    // Store the management key PIN-protected (in 5FC109), setting the PROTECTED_MGM flag,
+    // so verifying the user PIN unlocks it afterwards. Uses ALGO_AUTO internally.
+    pub fn t2piv_util_set_protected_mgm(state: *mut t2piv_state, mgm: *mut t2piv_mgm) -> t2piv_rc;
+    // Read the PIN-protected management key (requires the user PIN to be verified first).
+    pub fn t2piv_util_get_protected_mgm(state: *mut t2piv_state, mgm: *mut t2piv_mgm) -> t2piv_rc;
     pub fn t2piv_import_private_key(
         state: *mut t2piv_state,
         key: u8,
