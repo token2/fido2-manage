@@ -75,16 +75,24 @@ fn with_piv_write_key<T>(state: &State<AppState>, pin: &str, f: impl FnOnce(&Piv
     let piv = s.piv.as_ref().ok_or("No key connected")?;
     if !reader.is_empty() { let _ = piv.connect(&reader); }
     piv.verify_pin(pin)?;
+    // Management-key authentication is best-effort. On Token2 keys the user PIN
+    // (verified above) is what authorises generate/import and the proprietary
+    // minidriver container writes - the Companion app provisions with the PIN alone,
+    // and changing the Admin PIN never breaks it. So we try the cached key and the
+    // factory default to obtain management-key auth when it IS available (it lets the
+    // container writes run under the management key and lets us cache a working key),
+    // but if neither authenticates - e.g. the Admin PIN was changed and we don't know
+    // the new one - we do NOT abort: the closure runs on the PIN, and provision_container
+    // falls back to PIN-authorised writes. Passing an empty key skips the (pointless)
+    // management-key authentication inside provision_container.
     let mut good: Option<Vec<u8>> = None;
     let mut cands: Vec<Vec<u8>> = Vec::new();
     if let Some(k) = &cached { cands.push(k.clone()); }
     cands.push(hex::decode(DEFAULT_ADMIN_KEY).unwrap());
     for k in &cands { if piv.authenticate(k).is_ok() { good = Some(k.clone()); break; } }
-    let Some(key) = good else {
-        return Err("could not authenticate the management key (is the PIV PIN correct?)".into());
-    };
+    let key = good.unwrap_or_default();
     let out = f(piv, &key);
-    s.admin_key = Some(key);
+    if !key.is_empty() { s.admin_key = Some(key); }
     out
 }
 
