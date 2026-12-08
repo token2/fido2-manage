@@ -48,16 +48,18 @@ fn with_piv_write<T>(state: &State<AppState>, pin: &str, f: impl FnOnce(&Piv) ->
     let cached = s.admin_key.clone();
     let piv = s.piv.as_ref().ok_or("No key connected")?;
     if !reader.is_empty() { let _ = piv.connect(&reader); }   // SELECT PIV
-    piv.verify_pin(pin)?;                                       // unlock mgmt key
-    // authenticate the management key (cached, else factory default)
+    piv.verify_pin(pin)?;                                       // user-PIN authorisation
+    // Management-key authentication is best-effort, exactly like with_piv_write_key.
+    // On Token2 keys the user PIN (verified above) authorises these writes - writing a
+    // self-signed certificate into a slot, for example - as the Companion app shows, so
+    // we try the cached key and the factory default to obtain management-key auth when
+    // it IS available (and cache a key that works), but we do NOT abort when the Admin
+    // PIN has been changed and no known key matches: the closure runs on the PIN.
     let mut good: Option<Vec<u8>> = None;
     let mut cands: Vec<Vec<u8>> = Vec::new();
     if let Some(k) = &cached { cands.push(k.clone()); }
     cands.push(hex::decode(DEFAULT_ADMIN_KEY).unwrap());
     for k in &cands { if piv.authenticate(k).is_ok() { good = Some(k.clone()); break; } }
-    if good.is_none() {
-        return Err("could not authenticate the management key (is the PIV PIN correct?)".into());
-    }
     let out = f(piv);
     if let Some(k) = good { s.admin_key = Some(k); }
     out
