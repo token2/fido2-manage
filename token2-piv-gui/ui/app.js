@@ -111,7 +111,7 @@ function showText(title, text, filename) {
   };
   dlg.showModal();
 }
-function confirmDialog(title, body, { mgm = false, pin = false, okLabel = "Confirm", defaults = false } = {}) {
+function confirmDialog(title, body, { mgm = false, pin = false, okLabel = "Confirm", defaults = false, confirm = false } = {}) {
   return new Promise((resolve) => {
     $("#confirm-title").textContent = title;
     $("#confirm-body").textContent = body;
@@ -125,8 +125,24 @@ function confirmDialog(title, body, { mgm = false, pin = false, okLabel = "Confi
     const mchips = $("#confirm-mgm-wrap .defaults");
     if (mchips) mchips.style.display = (defaults || mgm) ? "" : "none";
     $("#confirm-ok").textContent = okLabel;
+    // Optional "I understand…" acknowledgement: the OK button stays disabled until
+    // the box is ticked. `confirm` may be a custom label string, or true for the
+    // default. Used for irreversible actions (deleting a passkey / fingerprint).
+    const ackWrap = $("#confirm-ack-wrap"), ack = $("#confirm-ack"), ok = $("#confirm-ok");
+    if (ackWrap) {
+      ackWrap.hidden = !confirm;
+      if (confirm) {
+        $("#confirm-ack-text").textContent = (typeof confirm === "string") ? confirm : "I understand this cannot be undone.";
+        ack.checked = false;
+        ok.disabled = true;
+        ack.onchange = () => { ok.disabled = !ack.checked; };
+      } else {
+        ack.onchange = null;
+        ok.disabled = false;
+      }
+    }
     const dlg = $("#dlg-confirm");
-    dlg.onclose = () => resolve(dlg.returnValue === "ok" ? { ok: true, mgm: $("#confirm-mgm").value, pin: $("#confirm-pin").value } : { ok: false });
+    dlg.onclose = () => { ok.disabled = false; resolve(dlg.returnValue === "ok" ? { ok: true, mgm: $("#confirm-mgm").value, pin: $("#confirm-pin").value } : { ok: false }); };
     dlg.showModal();
   });
 }
@@ -1027,8 +1043,13 @@ $("#fido-board").addEventListener("click", async (e) => {
   if (!btn) return;
   const act = btn.dataset.act;
   if (act === "del-cred") {
-    const id = btn.closest("[data-cred]").dataset.cred;
-    const r = await confirmDialog("Delete this passkey?", "The site will no longer recognise this key for that account. This cannot be undone.", { okLabel: "Delete passkey" });
+    const el = btn.closest("[data-cred]");
+    const id = el.dataset.cred;
+    const who = el.dataset.dname || el.dataset.uname || "(no user info)";
+    const site = (btn.closest(".rp")?.querySelector("header b")?.textContent || "").trim();
+    const r = await confirmDialog("Delete this passkey?",
+      `This will permanently remove the passkey “${who}”${site ? ` for ${site}` : ""}. The site will no longer recognise this key for that account.`,
+      { okLabel: "Delete passkey", confirm: "I understand this passkey is permanently removed and cannot be recovered." });
     if (!r.ok) return;
     await uvCall(() => busy(async () => { await invoke("fido_delete_passkey", { credId: id, pin: fidoPin }); toast("Passkey deleted"); await loadPasskeys(); await refreshFidoInfo(); }));
   } else if (act === "edit-cred") {
@@ -1037,8 +1058,12 @@ $("#fido-board").addEventListener("click", async (e) => {
     $("#dlg-fido-passkey input[name=user_name]").value = el.dataset.uname;
     $("#dlg-fido-passkey input[name=display_name]").value = el.dataset.dname;
   } else if (act === "del-bio") {
-    const id = btn.closest("[data-tid]").dataset.tid;
-    const r = await confirmDialog("Delete this fingerprint?", "", { okLabel: "Delete" });
+    const el = btn.closest("[data-tid]");
+    const id = el.dataset.tid;
+    const name = (el.querySelector("span")?.textContent || "").trim() || "(unnamed)";
+    const r = await confirmDialog("Delete this fingerprint?",
+      `This will permanently remove the fingerprint “${name}” from the key.`,
+      { okLabel: "Delete", confirm: "I understand this fingerprint is permanently removed and cannot be recovered." });
     if (!r.ok) return;
     await uvCall(() => busy(async () => { await invoke("fido_delete_bio", { id, pin: fidoPin }); toast("Fingerprint deleted"); await loadBio(); }));
   } else if (act === "rename-bio") {
