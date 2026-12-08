@@ -57,6 +57,10 @@ fn with_piv_write<T>(state: &State<AppState>, pin: &str, f: impl FnOnce(&Piv) ->
     // PIN has been changed and no known key matches: the closure runs on the PIN.
     let mut good: Option<Vec<u8>> = None;
     let mut cands: Vec<Vec<u8>> = Vec::new();
+    // Prefer the PIN-protected management key (Token2/Companion style): once the user PIN
+    // is verified the card hands back the stored key, so a changed Admin PIN never locks
+    // us out across sessions. Fall back to the cached key, then the factory default.
+    if let Some(pk) = piv.protected_mgm() { cands.push(pk); }
     if let Some(k) = &cached { cands.push(k.clone()); }
     cands.push(hex::decode(DEFAULT_ADMIN_KEY).unwrap());
     for k in &cands { if piv.authenticate(k).is_ok() { good = Some(k.clone()); break; } }
@@ -89,6 +93,10 @@ fn with_piv_write_key<T>(state: &State<AppState>, pin: &str, f: impl FnOnce(&Piv
     // management-key authentication inside provision_container.
     let mut good: Option<Vec<u8>> = None;
     let mut cands: Vec<Vec<u8>> = Vec::new();
+    // Prefer the PIN-protected management key (Token2/Companion style): once the user PIN
+    // is verified the card hands back the stored key, so a changed Admin PIN never locks
+    // us out across sessions. Fall back to the cached key, then the factory default.
+    if let Some(pk) = piv.protected_mgm() { cands.push(pk); }
     if let Some(k) = &cached { cands.push(k.clone()); }
     cands.push(hex::decode(DEFAULT_ADMIN_KEY).unwrap());
     for k in &cands { if piv.authenticate(k).is_ok() { good = Some(k.clone()); break; } }
@@ -300,7 +308,15 @@ pub fn set_mgm_key(
                 )
             })?;
         }
-        piv.set_mgm_key(&k, algo, TOUCHPOLICY_AUTO)
+        // Store the new Admin PIN PIN-PROTECTED (as the Companion app does): the key is
+        // written into the PIN-protected object so that verifying the user PIN unlocks it
+        // in every later session. This is what keeps key generation and certificate
+        // import working with the user PIN alone after the Admin PIN is changed - the
+        // applet requires the management key for those writes, and PIN-protected storage
+        // is how the PIN authorises them. set_protected_mgm uses ALGO_AUTO, so the chosen
+        // `algo` is no longer applied to the cipher (the card keeps a matching one).
+        let _ = algo;
+        piv.set_protected_mgm(&k)
             .map_err(|e| format!("could not set the new Admin PIN [{e}]"))?;
     }
     s.admin_key = Some(k);
@@ -578,6 +594,10 @@ pub fn delete_slot(state: State<AppState>, slot: u8, pin: String, cert: bool, ke
     // authenticate the management key (cached, else factory default)
     let mut good: Option<Vec<u8>> = None;
     let mut cands: Vec<Vec<u8>> = Vec::new();
+    // Prefer the PIN-protected management key (Token2/Companion style): once the user PIN
+    // is verified the card hands back the stored key, so a changed Admin PIN never locks
+    // us out across sessions. Fall back to the cached key, then the factory default.
+    if let Some(pk) = piv.protected_mgm() { cands.push(pk); }
     if let Some(k) = &cached { cands.push(k.clone()); }
     cands.push(hex::decode(DEFAULT_ADMIN_KEY).unwrap());
     for k in &cands { if piv.authenticate(k).is_ok() { good = Some(k.clone()); break; } }
