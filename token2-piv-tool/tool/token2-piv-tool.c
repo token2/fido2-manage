@@ -526,6 +526,20 @@ generate_out:
 
 static bool reset(t2piv_state *state, bool global) {
   if (!global) {
+    /* A PIV reset only works once the PIN and PUK are both blocked. Block them
+       automatically (as the GUI does) by exhausting their retry counters with
+       deliberately wrong codes, then reset. The loops are bounded so a card that
+       is already blocked, or that stops reporting a count, can't spin forever. */
+    {
+      int tries = 1, i;
+      for (i = 0; i < 20 && tries != 0; i++) {
+        t2piv_verify(state, "00000000", &tries);                      /* wrong PIN */
+      }
+      tries = 1;
+      for (i = 0; i < 20 && tries != 0; i++) {
+        t2piv_unblock_pin(state, "00000000", 8, "00000000", 8, &tries); /* wrong PUK */
+      }
+    }
     if (t2piv_util_reset(state) != T2PIV_OK) {
       fprintf(stderr, "Reset failed, are pincodes blocked?\n");
       return false;
@@ -2859,15 +2873,17 @@ int main(int argc, char *argv[]) {
             cmdline_parser_free(&args_info);
             return EXIT_FAILURE;
           }
-          /* Pick the management key: PIN-unlocked (protected mode), an explicit
-             -k=<hex> (manual/enterprise), or NULL so libt2piv uses the factory
-             default. NULL is used whenever -k has no attached value. */
-          unsigned char *mgm = NULL;
+          /* Pick the management key: PIN-unlocked (protected mode), otherwise the
+             value of -k, which gengetopt defaults to Token2's factory management
+             key (865362...) when -k is absent or given without a value, or the
+             user's hex key when passed as -k=<hex>. Do NOT fall back to NULL: that
+             makes libt2piv use the generic PIV default (01 02 03 ... 08), which is
+             not Token2's default and fails on a factory card. */
+          unsigned char *mgm = cfg.mgm_key;
           size_t mgm_len = 0;
           if(cfg.mgm_type == T2PIV_CONFIG_MGM_PROTECTED) {
-            mgm = cfg.mgm_key;
             mgm_len = cfg.mgm_len;
-          } else if(args_info.key_given && args_info.key_orig != NULL) {
+          } else {
             cfg.mgm_len = sizeof(cfg.mgm_key);
             if((rc = t2piv_hex_decode(args_info.key_arg, strlen(args_info.key_arg), cfg.mgm_key, &cfg.mgm_len)) != T2PIV_OK) {
               fprintf(stderr, "Failed decoding management key: %s.\n", t2piv_strerror(rc));
@@ -2875,7 +2891,6 @@ int main(int argc, char *argv[]) {
               cmdline_parser_free(&args_info);
               return EXIT_FAILURE;
             }
-            mgm = cfg.mgm_key;
             mgm_len = cfg.mgm_len;
           }
           if((rc = t2piv_authenticate2(state, mgm, mgm_len)) != T2PIV_OK) {
