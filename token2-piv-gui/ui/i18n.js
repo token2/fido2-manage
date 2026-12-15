@@ -269,11 +269,38 @@
     markActive();
   }
 
+  // Localize the browser's native minlength validation bubble ("Please lengthen
+  // this text to N characters…"), which the browser emits in its own locale.
+  // On 'invalid' for a too-short field we substitute a translated message; it is
+  // cleared on the next input so other validators (e.g. "Does not match", set by
+  // the app on 'input' — registered after this one, so it wins) still work.
+  function setupValidation() {
+    document.addEventListener("invalid", function (e) {
+      if (!ready) return;
+      var el = e.target;
+      if (el && el.validity && el.validity.tooShort) {
+        el._i18nMsg = true;
+        try {
+          el.setCustomValidity(I18n.t("Please use at least {min} characters ({n} so far).",
+            { min: el.minLength, n: (el.value || "").length }));
+        } catch (_) {}
+      }
+    }, true);
+    document.addEventListener("input", function (e) {
+      var el = e.target;
+      if (el && el._i18nMsg) {
+        el._i18nMsg = false;
+        try { el.setCustomValidity(""); } catch (_) {}
+      }
+    }, true);
+  }
+
   function init() {
     lang = detectLang();
     document.documentElement.setAttribute("lang", lang.split("-")[0]);
     startObserver();
     buildSwitcher();
+    setupValidation();
     loadCatalog(lang).then(function () {
       ready = true;
       translateAll();
