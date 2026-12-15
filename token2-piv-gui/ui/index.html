@@ -57,6 +57,11 @@
       <div class="dropdown"><button data-mi="about">About Token2 Key Manager</button></div></div>
   </nav>
   <span id="menubar-status" class="hint"></span>
+  <select id="lang-select" class="lang-select" data-no-i18n title="Language / Langue / Sprache" aria-label="Language">
+    <option value="en">EN</option>
+    <option value="fr-CH">FR</option>
+    <option value="de-CH">DE</option>
+  </select>
   <button class="menu-btn theme-toggle" id="btn-theme" title="Theme: auto" aria-label="Toggle theme"><svg viewBox="0 0 24 24" style="width:18px;height:18px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg></button>
 </header>
 <div id="app">
@@ -70,7 +75,6 @@
         <div id="di-serial-row"><dt>Serial</dt><dd id="di-serial">—</dd></div>
         <div id="di-apps-row"><dt>Applications</dt><dd id="di-apps">—</dd></div>
         <div id="di-access-row"><dt>Access</dt><dd id="di-access">—</dd></div>
-        <div id="di-mgm-row"><dt>Admin PIN</dt><dd id="di-mgm">—</dd></div>
         <div id="di-note-row" hidden><dt>Note</dt><dd id="di-note" style="white-space:pre-wrap;overflow-wrap:anywhere"></dd></div>
       </dl>
     </section>
@@ -220,7 +224,6 @@
 
   <main id="board">
     <div id="pcsc-warning" class="pcsc-warn" hidden><div class="pw-body"><b>Smart-card service unavailable</b><div id="pcsc-warning-text" style="white-space:pre-wrap;margin-top:4px"></div></div><button id="pcsc-warning-dismiss" class="ghost" title="Dismiss">✕</button></div>
-    <div id="admin-warning" class="pcsc-warn" hidden><div class="pw-body"><b>Not running as administrator</b><div style="margin-top:4px">Windows requires administrator rights for full FIDO2 management. Only some features on some keys may be available for a non-admin user. If some features are missing, try launching this app as administrator.</div></div><button id="admin-warning-dismiss" class="ghost" title="Dismiss">✕</button></div>
     <div id="home-board" hidden>
       <div class="home-head">
         <h1 id="home-title">No key connected</h1>
@@ -235,9 +238,6 @@
     <div id="slots" hidden>
       <div class="exp-note" style="background:var(--note-bg);border:1px solid var(--note-border);color:var(--note-ink);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:13px">
         ⚠️ Certificate management is currently <b>experimental</b>. Some issues have been reported and are being worked on.
-      </div>
-      <div id="piv-default-warn" hidden style="background:#fdecea;border:1px solid #f5c2c0;color:#7f1d1d;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:13px">
-        🔑 This key still uses the <b>default Admin PIN</b> (PIV management key). Any local program could overwrite or erase keys in any slot without a prompt. Use <b>Change Admin PIN</b> to set your own.
       </div>
       <h2>Slots</h2>
       <div id="primary-slots" class="tiles"></div>
@@ -748,7 +748,6 @@
     <p id="confirm-body"></p>
     <label id="confirm-mgm-wrap" hidden>Admin PIN <input id="confirm-mgm" class="mono"></label>
     <label id="confirm-pin-wrap" hidden>PIN <input id="confirm-pin" type="password"></label>
-    <label id="confirm-ack-wrap" hidden style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-top:6px"><input type="checkbox" id="confirm-ack" style="margin-top:2px"> <span id="confirm-ack-text"></span></label>
     <menu><button value="cancel" class="ghost" formnovalidate>Cancel</button><button value="ok" class="danger" id="confirm-ok">Confirm</button></menu>
   </form>
 </dialog>
@@ -766,6 +765,7 @@
   <button id="pcsc-warn-x" class="ghost" style="flex:none">Dismiss</button>
 </div>
 <div id="toast" hidden></div>
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
