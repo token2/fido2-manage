@@ -5,6 +5,10 @@ const $ = (s, r = document) => {
   return el || { addEventListener() {}, textContent: "", innerHTML: "", value: "", hidden: true, classList: { toggle() {}, add() {}, remove() {} }, style: {}, append() {}, dataset: {}, close() {}, showModal() {}, querySelector: () => null, closest: () => null, getAttribute: () => null, setAttribute() {}, hasAttribute: () => false, remove() {}, focus() {} };
 };
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+// i18n helper for strings that share a text node with interpolated values
+// (plain/standalone text is translated automatically by i18n.js). Unknown
+// strings pass through unchanged; {name} placeholders are filled from params.
+const T = (s, p) => (window.I18n ? window.I18n.t(s, p) : s);
 
 // ---- inline SVG icons on buttons and headings (added once at load) ----
 var ICONS = {
@@ -132,7 +136,7 @@ function confirmDialog(title, body, { mgm = false, pin = false, okLabel = "Confi
 }
 
 function showAttestation(label, id, rep) {
-  $("#attest-title").textContent = `Attestation for slot ${label}`;
+  $("#attest-title").textContent = T("Attestation for slot {label}", { label });
   const v = $("#attest-verdict");
   v.textContent = !rep.valid ? "Attestation could not be verified."
     : rep.warnings ? "Key was generated on this Token2 device — chain verifies against TOKEN2 PIV CA (with a provisioning warning)."
@@ -372,13 +376,13 @@ $("#board").addEventListener("click", async (e) => {
       { const f = $("#dlg-pfx form"); f.file.value = ""; f.file.dataset.path = ""; $("#pfx-status").textContent = ""; $("#pfx-import").disabled = true; }
       break;
     case "pubkey":
-      await busy(async () => showText(`Public key in slot ${label}`, await invoke("public_key_pem", { slot }), `slot-${s.id}-public.pem`));
+      await busy(async () => showText(T("Public key in slot {label}", { label }), await invoke("public_key_pem", { slot }), `slot-${s.id}-public.pem`));
       break;
     case "attest":
       await busy(async () => showAttestation(label, s.id, await invoke("verify_attestation", { slot })));
       break;
     case "import": {
-      const r = await confirmDialog(`Import certificate into slot ${label}`, "Choose a PEM or DER certificate file.", { pin: true, okLabel: "Choose file…" });
+      const r = await confirmDialog(T("Import certificate into slot {label}", { label }), "Choose a PEM or DER certificate file.", { pin: true, okLabel: "Choose file…" });
       if (!r.ok) return;
       await busy(async () => {
         const c = await invoke("import_cert", { slot, pin: r.pin });
@@ -418,9 +422,9 @@ function toMgmHex(input, bytes = 24) {
   const v = (input || "").trim();
   if (!/^[0-9a-fA-F]*$/.test(v)) return { hex: "", warn: "Admin PIN may only contain hex digits 0-9 and a-f." };
   if (v.length % 2) return { hex: "", warn: "Admin PIN must have an even number of hex digits." };
-  if (v.length > need) return { hex: "", warn: `Admin PIN is too long (max ${need} hex digits / ${bytes} bytes for this algorithm).` };
+  if (v.length > need) return { hex: "", warn: T("Admin PIN is too long (max {need} hex digits / {bytes} bytes for this algorithm).", { need, bytes }) };
   let warn = "";
-  if (v.length && v.length < need) warn = `Admin PIN is ${v.length} digits; padded with zeros to ${need}.`;
+  if (v.length && v.length < need) warn = T("Admin PIN is {n} digits; padded with zeros to {need}.", { n: v.length, need });
   return { hex: (v + "0".repeat(need - v.length)).toLowerCase(), warn };
 }
 const FIELD_KIND = { current: null, pin: "pin", pin_verify: "pin", new_pin: null, puk: "puk", mgm_key: "mgm", password: null };
@@ -493,7 +497,7 @@ document.addEventListener("input", (e) => {
   const inp = e.target;
   if (!inp.dataset?.match) return;
   const other = inp.form.elements[inp.dataset.match];
-  inp.setCustomValidity(inp.value === other.value ? "" : "Does not match");
+  inp.setCustomValidity(inp.value === other.value ? "" : T("Does not match"));
 });
 $("#dlg-generate form").elements.selfsign.addEventListener("change", (e) => {
   $("#selfsign-fields").hidden = !e.target.checked;
@@ -557,7 +561,7 @@ $$("dialog form[data-cmd]").forEach((form) => {
           case "generate_key": {
             const opt = $("#gen-algorithm").selectedOptions[0];
             form.closest("dialog").close("ok");
-            progress.show(`Generating ${opt ? opt.textContent : f.algorithm} key in slot ${dialogCtx.label}…${ALGO_HINT(f.algorithm)}`);
+            progress.show(T("Generating {algo} key in slot {label}…", { algo: opt ? opt.textContent : f.algorithm, label: dialogCtx.label }) + T(ALGO_HINT(f.algorithm)));
             let g;
             try {
               g = await invoke("generate_key", {
@@ -585,8 +589,8 @@ $$("dialog form[data-cmd]").forEach((form) => {
             const slot = parseInt(label, 16) || dialogCtx.slot;
             form.closest("dialog").close("ok");
             await busy(async () => { await invoke("delete_slot", { slot, pin: f.pin, cert, key }); });
-            const what = [cert && "certificate", key && "private key"].filter(Boolean).join(" and ");
-            toast(`Deleted the ${what} from slot ${label}`);
+            const what = [cert && T("certificate"), key && T("private key")].filter(Boolean).join(T(" and "));
+            toast(T("Deleted the {what} from slot {label}", { what, label }));
             await refreshSlots();
             break;
           }
@@ -599,7 +603,7 @@ $$("dialog form[data-cmd]").forEach((form) => {
             try {
               r = await invoke("import_pfx", { slot: dialogCtx.slot, path, pin: f.pin, password: f.password || "", pinPolicy: f.pin_policy, touchPolicy: f.touch_policy });
             } finally { progress.hide(); }
-            if (r) toast(`${r.algorithm} key${r.cert_written ? " and certificate" : ""} imported from ${r.file}`);
+            if (r) toast(T(r.cert_written ? "{algo} key and certificate imported from {file}" : "{algo} key imported from {file}", { algo: r.algorithm, file: r.file }));
             await refreshSlots();
             break;
           }
@@ -787,7 +791,7 @@ async function loadFidoDevices() {
     for (const d of fidoDevices) {
       const o = document.createElement("option");
       o.value = d.path;
-      o.textContent = `${d.product || d.manufacturer || "FIDO2 device"} — ${d.transport === "ccid" ? "smart card (USB/NFC)" : "USB HID"}`;
+      o.textContent = `${d.product || d.manufacturer || T("FIDO2 device")} — ${T(d.transport === "ccid" ? "smart card (USB/NFC)" : "USB HID")}`;
       o.selected = isToken2(d) || (d.transport === "ccid" && !fidoDevices.some((x) => isToken2(x)));
       sel.append(o);
     }
@@ -864,7 +868,7 @@ let renderFidoInfo = function () {
     const minLen = fidoInfo.min_pin_len && fidoInfo.min_pin_len > 4 ? fidoInfo.min_pin_len : 4;
     const lbl = $("#fido-pin-len-label"); const inp = lbl && lbl.querySelector("input");
     if (inp) inp.setAttribute("minlength", String(minLen));
-    if (lbl) lbl.childNodes[0].nodeValue = `New PIN (${minLen}\u2013${inp ? inp.maxLength : 63} characters) `;
+    if (lbl) lbl.childNodes[0].nodeValue = T("New PIN ({min}\u2013{max} characters)", { min: minLen, max: inp ? inp.maxLength : 63 }) + " ";
     // Token2 PIN+ series enforce PIN complexity — show the note + link for Token2 keys
     const d = fidoDevices.find((x) => x.path === fidoInfo.path);
     const nm = ((d && (d.product || d.manufacturer)) || caps.model || "").toLowerCase();
@@ -958,7 +962,7 @@ async function loadPasskeys(pin = fidoPin) {
     throw e;
   }
   $("#fido-passkeys").hidden = false;
-  $("#fido-rk-count").textContent = `${inv.existing} stored · ${inv.remaining} free`;
+  $("#fido-rk-count").textContent = T("{n} stored · {m} free", { n: inv.existing, m: inv.remaining });
   const box = $("#fido-rps");
   box.innerHTML = "";
   if (!inv.rps.length) box.innerHTML = `<p class="hint">No passkeys on this key.</p>`;
@@ -966,7 +970,7 @@ async function loadPasskeys(pin = fidoPin) {
   if (noneReadable) {
     const banner = document.createElement("p");
     banner.className = "hint";
-    banner.textContent = `${inv.existing} passkey(s) stored across ${inv.rps.length} site(s). This key's firmware does not support listing or deleting individual passkeys from a manager (per-credential enumeration is refused). The relying parties are shown below; remove passkeys from each website, or use FIDO → Reset to clear them all.`;
+    banner.textContent = T("{n} passkey(s) stored across {sites} site(s). This key's firmware does not support listing or deleting individual passkeys from a manager (per-credential enumeration is refused). The relying parties are shown below; remove passkeys from each website, or use FIDO → Reset to clear them all.", { n: inv.existing, sites: inv.rps.length });
     box.prepend(banner);
   }
   for (const rp of inv.rps) {
@@ -994,7 +998,7 @@ async function loadBio() {
   if (!pin) { $("#fido-bio-unlock").hidden = false; $("#fido-templates").innerHTML = ""; $("#fido-bio-count").textContent = ""; $("#btn-fido-enroll").hidden = true; return; }
   const b = await invoke("fido_list_bio", { pin });
   $("#fido-bio-unlock").hidden = true; $("#btn-fido-enroll").hidden = false;
-  $("#fido-bio-count").textContent = `${b.templates.length} enrolled`;
+  $("#fido-bio-count").textContent = T("{n} enrolled", { n: b.templates.length });
   const box = $("#fido-templates");
   box.innerHTML = "";
   for (const t of b.templates) {
@@ -1066,7 +1070,7 @@ $("#btn-fido-forcepin").addEventListener("click", async () => {
 });
 $("#btn-fido-alwaysuv").addEventListener("click", async () => {
   if (!fidoInfo || !fidoInfo.supports_config || !fidoInfo.options.some(([k]) => k === "alwaysUv")) return toast("This key does not support changing always-UV", true);
-  const r = await confirmDialog("Toggle always-UV?", `Currently ${fidoInfo.always_uv ? "on" : "off"}. When on, every use requires the PIN or a fingerprint.`, { pin: true, okLabel: "Toggle" });
+  const r = await confirmDialog("Toggle always-UV?", fidoInfo.always_uv ? T("Currently on. When on, every use requires the PIN or a fingerprint.") : T("Currently off. When on, every use requires the PIN or a fingerprint."), { pin: true, okLabel: "Toggle" });
   if (!r.ok) return;
   await uvCall(() => busy(async () => { await invoke("fido_toggle_always_uv", { pin: r.pin }); toast("Always-UV toggled"); await refreshFidoInfo(); }));
 });
@@ -1265,7 +1269,7 @@ async function runEnrollment(name, pin) {
   let cancelled = false;
   dlg.onclose = () => { if (dlg.returnValue === "cancel") { cancelled = true; invoke("fido_enroll_cancel").catch(() => {}); } };
   const show = (step, total) => {
-    $("#enroll-text").textContent = step.done ? "Fingerprint enrolled." : `Touch the sensor — ${step.remaining} more sample${step.remaining === 1 ? "" : "s"}`;
+    $("#enroll-text").textContent = step.done ? T("Fingerprint enrolled.") : T(step.remaining === 1 ? "Touch the sensor — {n} more sample" : "Touch the sensor — {n} more samples", { n: step.remaining });
     $("#enroll-status").textContent = step.status_text;
     $("#enroll-bar").style.width = total ? `${Math.round(100 * (total - step.remaining) / total)}%` : "0%";
   };
@@ -1438,7 +1442,7 @@ async function loadOath() {
   if (!oathTimer) oathTimer = setInterval(oathTick, 1000);
 }
 function renderOath() {
-  $("#oath-count").textContent = `${oathAccounts.length} stored`;
+  $("#oath-count").textContent = T("{n} stored", { n: oathAccounts.length });
   $("#btn-oath-lock").hidden = !(t2Info && t2Info.pin && t2Info.pin.set && t2Info.pin.verified);
   const box = $("#oath-list");
   box.innerHTML = "";
@@ -1460,7 +1464,7 @@ function oathTick() {
   if (!oathAccounts.length) return;
   const now = Math.floor(Date.now() / 1000);
   const left = 30 - (now % 30);
-  $("#oath-timer").textContent = `· refresh in ${left} s`;
+  $("#oath-timer").textContent = T("· refresh in {n} s", { n: left });
   $$("#oath-list .code").forEach((c) => c.classList.toggle("stale", left <= 5));
   if (left === 30 && mode === "oath") { if (t2Info) loadT2().catch(() => {}); else if (oathInfo) loadOath().catch(() => {}); }
 }
@@ -1475,7 +1479,7 @@ let renderT2Info = function () {
   $("#t-features").textContent = [c.nfc && "NFC", c.ccid && "CCID", c.fingerprint && "fingerprint", c.fido21 && "FIDO 2.1", c.hotp_supported && "HOTP", c.totp_supported && "TOTP"].filter(Boolean).join(", ");
   $("#t-totp").textContent = c.totp_supported ? "enabled" : "disabled";
   $("#btn-t2-totp").textContent = c.totp_supported ? "Disable TOTP" : "Enable TOTP";
-  $("#t-btnhotp").textContent = c.button_hotp_unsupported ? "not supported" : c.button_hotp_configured ? `configured (${c.hotp_long_press ? "long press" : "tap"}${c.hotp_no_enter ? ", no Enter" : ""}${c.hotp_numpad ? ", numpad" : ""})` : "not set";
+  $("#t-btnhotp").textContent = c.button_hotp_unsupported ? T("not supported") : c.button_hotp_configured ? (T("configured") + " (" + T(c.hotp_long_press ? "long press" : "tap") + (c.hotp_no_enter ? ", " + T("no Enter") : "") + (c.hotp_numpad ? ", " + T("numpad") : "") + ")") : T("not set");
   $("#btn-t2-btnhotp").hidden = c.button_hotp_unsupported;
   $("#t-uvotp").textContent = c.mandatory_fingerprint_supported ? (c.otp_requires_fingerprint ? "required" : "not required") : "not supported on this model";
   const p = t2Info.pin || {};
@@ -1634,7 +1638,7 @@ $("#oath-list").addEventListener("click", async (e) => {
       a.code = code; renderOath();
     } finally { progress.hide(); }
   } else if (t.dataset.act === "del") {
-    const r = await confirmDialog("Delete this account from the key?", `${a.issuer ? a.issuer + " — " : ""}${a.account}. You will need the original secret or QR code to add it again.`, { okLabel: "Delete" });
+    const r = await confirmDialog("Delete this account from the key?", (a.issuer ? a.issuer + " — " : "") + a.account + ". " + T("You will need the original secret or QR code to add it again."), { okLabel: "Delete" });
     if (!r.ok) return;
     if (a.t2) await busy(async () => { await invoke("t2otp_delete", { app: a.issuer, account: a.account }); toast("Account deleted"); await loadT2(); });
     else await busy(async () => { await invoke("oath_delete", { name: a.name }); toast("Account deleted"); await loadOath(); });
@@ -1702,7 +1706,7 @@ async function pfxCheck() {
   if (!path) { $("#pfx-status").textContent = ""; $("#pfx-import").disabled = true; return; }
   try {
     const [algo, hasCert] = await invoke("pfx_probe", { path, password: f.password.value || "" });
-    $("#pfx-status").textContent = `✓ ${algo} key${hasCert ? " + certificate" : ""} — ready to import`;
+    $("#pfx-status").textContent = T(hasCert ? "✓ {algo} key + certificate — ready to import" : "✓ {algo} key — ready to import", { algo });
     $("#pfx-status").className = "hint ok-text";
     $("#pfx-import").disabled = false;
   } catch (e) {
@@ -1948,7 +1952,7 @@ async function renderSettingsPage() {
     $("#tg-nfc-piv").checked = f.piv_nfc; $("#tg-nfc-pgp").checked = f.openpgp_nfc;
     ["tg-usb-piv","tg-usb-pgp","tg-nfc-piv","tg-nfc-pgp"].forEach((id) => $("#" + id).disabled = false);
     $("#btn-apply-applets").disabled = false;
-    $("#applet-mode-line").textContent = `Applet flags: 0x${f.raw.toString(16).padStart(2,"0")} — toggles are live.`;
+    $("#applet-mode-line").textContent = T("Applet flags: {hex} — toggles are live.", { hex: "0x" + f.raw.toString(16).padStart(2, "0") });
   } catch (e) {
     ["tg-usb-piv","tg-usb-pgp","tg-nfc-piv","tg-nfc-pgp"].forEach((id) => { $("#" + id).checked = true; $("#" + id).disabled = true; });
     $("#btn-apply-applets").disabled = true;
@@ -2072,13 +2076,13 @@ $("#piv-fp-toggle") && $("#piv-fp-toggle").addEventListener("change", async (e) 
 $("#fs-forcepin") && $("#fs-forcepin").addEventListener("click", () => $("#btn-fido-forcepin").click());
 $("#fs-min-num-btn").addEventListener("click", async () => {
   const len = Number($("#fs-min-num").value);
-  const r = await confirmDialog("Set minimum PIN length?", `New minimum: ${len} characters. Can only be increased.` + (fidoInfo.has_uv ? " Leave the PIN empty to confirm with a fingerprint." : ""), { pin: true, okLabel: "Set" });
+  const r = await confirmDialog("Set minimum PIN length?", T("New minimum: {n} characters. Can only be increased.", { n: len }) + (fidoInfo.has_uv ? " " + T("Leave the PIN empty to confirm with a fingerprint.") : ""), { pin: true, okLabel: "Set" });
   if (!r.ok) return;
   await uvCall(() => busy(async () => { await invoke("fido_set_min_pin_len", { len, pin: r.pin || "" }); toast("Minimum PIN length set"); await refreshFidoInfo(); renderFidoSettings(); }));
 });
 $("#fs-min-alpha-btn").addEventListener("click", async () => {
   const len = Number($("#fs-min-alpha").value);
-  const r = await confirmDialog("Set minimum alphanumeric PIN length?", `New minimum: ${len} characters. Enter the FIDO PIN to confirm.`, { pin: true, okLabel: "Set" });
+  const r = await confirmDialog("Set minimum alphanumeric PIN length?", T("New minimum: {n} characters. Enter the FIDO PIN to confirm.", { n: len }), { pin: true, okLabel: "Set" });
   if (!r.ok || !r.pin) return;
   // goes through the Token2 OTP applet's CTAP tunnel on the same reader
   if (!t2Info) { const ok = await ensureConnected("oath"); if (!ok || !t2Info) return toast("Needs the Token2 OTP applet on this key", true); showPage("fido-settings"); }
@@ -2111,7 +2115,7 @@ function renderOtpProtection() {
     $("#op-fp-row").hidden = true; $("#op-hint").textContent = "";
     return;
   }
-  $("#op-state").textContent = p.set ? `OTP protection is on${p.verified ? " (unlocked)" : " (locked)"} — ${p.retries_left} attempts left.` : "OTP protection is off: anyone with the key can read its codes.";
+  $("#op-state").textContent = p.set ? T(p.verified ? "OTP protection is on (unlocked) — {n} attempts left." : "OTP protection is on (locked) — {n} attempts left.", { n: p.retries_left }) : T("OTP protection is off: anyone with the key can read its codes.");
   $("#op-setpin").hidden = p.set;
   $("#op-changepin").hidden = !p.set; $("#op-removepin").hidden = !p.set; $("#op-lock").hidden = !(p.set && p.verified);
   const fpCapable = p.supported && p.set && (t2Info.config.fingerprint || t2Info.config.mandatory_fingerprint_supported);
@@ -2147,9 +2151,9 @@ function updateStatus() {
   const name = prettyKeyName(activeName || _keyName) || (detected ? "Security key" : "");
   const serial = (t2Info && t2Info.serial) || (info && info.serial_full) || "";
   const label = serial ? `${name} · ${serial}` : name;
-  if (active) $("#menubar-status").textContent = `${label || "Key"} — ${active} active`;
-  else if (detected) $("#menubar-status").textContent = label || "Key detected";
-  else $("#menubar-status").textContent = "No key — insert one";
+  if (active) $("#menubar-status").textContent = (label || T("Key")) + " — " + T("{x} active", { x: active });
+  else if (detected) $("#menubar-status").textContent = label || T("Key detected");
+  else $("#menubar-status").textContent = T("No key — insert one");
 }
 setInterval(updateStatus, 800);
 
