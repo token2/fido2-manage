@@ -528,3 +528,24 @@ h3 .ico, .lede .ico { width: 18px; height: 18px; flex-basis: 18px; }
 .theme-toggle { margin-left: 12px; padding: 0 9px; color: var(--ink-soft); }
 .theme-toggle:hover { color: var(--ink); background: var(--bg-soft); }
 .theme-toggle svg { pointer-events: none; }
+
+/* Language switcher (i18n) — tiny select in the menubar, by the theme button */
+.lang-select{
+  flex:0 0 auto;
+  width:auto;
+  height:24px;
+  margin:0 2px;
+  padding:0 2px;
+  font:inherit;
+  font-size:11px;
+  font-weight:600;
+  line-height:22px;
+  border:1px solid var(--border,#d4d4d8);
+  border-radius:6px;
+  background:transparent;
+  color:inherit;
+  cursor:pointer;
+  -webkit-appearance:menulist;
+  appearance:menulist;
+}
+.lang-select:hover{ background:var(--bg-soft); }
