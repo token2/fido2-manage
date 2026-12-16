@@ -4,6 +4,7 @@ use token2_keymanager::commands::*;
 use token2_keymanager::fido::*;
 use token2_keymanager::oath::*;
 use token2_keymanager::t2otp::*;
+use token2_keymanager::keys::*;
 use std::sync::Mutex;
 
 /// Optional override for the WebView2 (Windows) / WebKit (Linux) user-data folder.
@@ -79,6 +80,7 @@ fn main() {
         .manage(T2OtpState(Mutex::new(T2OtpSession::default())))
         .invoke_handler(tauri::generate_handler![
             list_readers,
+            enumerate_keys,
             connect,
             disconnect,
             get_info,
