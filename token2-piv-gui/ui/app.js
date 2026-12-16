@@ -2168,6 +2168,7 @@ function runExclusive(fn) {
   return next;
 }
 let _lastPresence = "";
+let _boundAtr = "";        // ATR of the card in the reader we're bound to (card-swap/removal detection)
 let _otpHidActive = false; // current OTP session is over the HID tunnel
 let _otpHidCache = undefined; // null=probed-none, obj=found; reset on presence change
 let _presentReadersCount = 0;
@@ -2190,6 +2191,7 @@ async function teardown(reason) {
   try { if (oathInfo || t2Info) await invoke("oath_disconnect"); } catch (_) {}
   info = null; fidoInfo = null; oathInfo = null; t2Info = null;
   _otpHidActive = false;
+  _boundAtr = "";
   fidoPin = ""; fidoBioPin = ""; oathAccounts = [];
   $("#oath-unlock") && ($("#oath-unlock").hidden = true);
   $("#oath-accounts") && ($("#oath-accounts").hidden = true);
@@ -2313,7 +2315,11 @@ async function poll() {
   await runExclusive(async () => {
     if (_opInFlight > 0) return;
     const p = await readPresence();
-    const sig = p.readers.join("|") + "#" + p.fido_devices;
+    // Per-reader card state (name -> ATR) so a card removed from, or swapped in,
+    // a reader that itself stays plugged is seen as a change.
+    const cardMap = {}; (p.cards || []).forEach((c) => { cardMap[c[0]] = c[1]; });
+    const cardSig = (p.cards || []).map((c) => c[0] + ":" + c[1]).join("|");
+    const sig = p.readers.join("|") + "#" + p.fido_devices + "@" + cardSig;
     const _prevReaders = _presentReadersCount;
     _presentReadersCount = p.readers.length;
     const readersAppeared = _prevReaders === 0 && p.readers.length > 0;
@@ -2332,6 +2338,30 @@ async function poll() {
         _lastPresence = ""; // force re-detect on the next tick
         return;
       }
+    }
+    // Card removed from, or swapped in, the reader we're bound to — even though
+    // the reader stays plugged (USB smart-card reader or NFC). This is what the
+    // reader-name signature above cannot see. (HID-OTP has no reader; skip it.)
+    if ((info || oathInfo || t2Info) && !_otpHidActive) {
+      const boundReader = (info && info.reader) || p.token2_reader || p.readers[0] || "";
+      if (boundReader) {
+        const nowAtr = cardMap[boundReader];
+        if (changed) {
+          if (nowAtr === undefined) { _boundAtr = ""; return teardown("Key removed"); }
+          if (_boundAtr && nowAtr !== _boundAtr) { _boundAtr = ""; await teardown("Switched key"); _lastPresence = ""; return; }
+          _boundAtr = nowAtr;
+        } else if (nowAtr !== undefined) {
+          _boundAtr = nowAtr; // steady-state baseline
+        }
+      }
+    }
+    // Home / detect-only (no session held): a card inserted, removed or swapped
+    // in a reader that stays changes the card signature. Re-detect so the Home
+    // cards and the device panel reflect the new card (or clear when none).
+    if (changed && !anyConnected()) {
+      caps = { piv: false, oath: false, token2_otp: false, fido: false, openpgp: false, revision: "", model: "", serial: "" };
+      capsProbed = false; _capsForKey = ""; _boundAtr = "";
+      _identCache = { usbName: "", modelName: "", revision: "", serial: "", appsStr: "" };
     }
     if (changed && fidoInfo) {
       try {
