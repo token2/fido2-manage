@@ -543,5 +543,6 @@
  "This fingerprint is already enrolled": "Cette empreinte est déjà enregistrée",
  "Fingerprint storage is full": "Le stockage des empreintes est plein",
  "No finger detected": "Aucun doigt détecté",
- "Lift your finger and touch again": "Levez le doigt et touchez à nouveau"
+ "Lift your finger and touch again": "Levez le doigt et touchez à nouveau",
+ "Key removed": "Clé retirée"
 }

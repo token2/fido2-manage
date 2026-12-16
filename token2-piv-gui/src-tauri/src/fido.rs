@@ -1349,6 +1349,11 @@ pub struct Presence {
     pub fido_devices: usize,      // count of FIDO devices (HID or CCID)
     pub token2_reader: Option<String>, // first reader whose name contains TOKEN2
     pub key_name: Option<String>, // a display name for the inserted key (reader label)
+    // (reader name, card ATR hex) for every reader that currently holds a card.
+    // Lets the UI notice a card removed from, or swapped in, a reader that itself
+    // stays plugged (a USB smart-card reader or an NFC reader) — something the
+    // reader-name list alone cannot see.
+    pub cards: Vec<(String, String)>,
 }
 
 ///  
@@ -1371,6 +1376,23 @@ pub fn presence() -> Presence {
             let by_vid = has_token2_vid();
             p.token2_reader = p.readers.iter().find(|r| r.to_uppercase().contains("TOKEN2")).cloned()
                 .or_else(|| if by_vid { p.readers.first().cloned() } else { None });
+            // Non-intrusive card-state probe: get_status_change reads reader state
+            // without connecting or resetting, so it is safe while a session is live.
+            // Record which readers hold a card and each card's ATR.
+            if !p.readers.is_empty() {
+                let names: Vec<std::ffi::CString> = p.readers.iter()
+                    .filter_map(|r| std::ffi::CString::new(r.as_str()).ok()).collect();
+                let mut states: Vec<pcsc::ReaderState> = names.iter()
+                    .map(|r| pcsc::ReaderState::new(r.as_c_str(), pcsc::State::UNAWARE)).collect();
+                if ctx.get_status_change(std::time::Duration::from_secs(0), &mut states).is_ok() {
+                    for st in &states {
+                        if st.event_state().contains(pcsc::State::PRESENT) {
+                            let atr = st.atr().iter().map(|b| format!("{:02x}", b)).collect::<String>();
+                            p.cards.push((st.name().to_string_lossy().into_owned(), atr));
+                        }
+                    }
+                }
+            }
         }
     }
     // FIDO presence: a Token2 reader implies CCID FIDO capability (the FIDO
