@@ -83,7 +83,7 @@ The same package bundles:
 <img width="900" height="720" alt="image" src="https://github.com/user-attachments/assets/9b54983b-f394-45e9-bc18-6346451928a0" />
 <img width="900" height="720" alt="image" src="https://github.com/user-attachments/assets/a98f527a-ef90-40fe-bd27-844891818549" />
 <img width="900" height="720" alt="image" src="https://github.com/user-attachments/assets/c146da74-19de-4eb0-8924-62254230f69c" />
-<img width="900" alt="image" src="https://i.imageupload.app/ff407c4983ffbf1dd5aa.gif">
+<img width="600" alt="image" src="https://i.imageupload.app/ff407c4983ffbf1dd5aa.gif">
 
 
 ## Download / install
