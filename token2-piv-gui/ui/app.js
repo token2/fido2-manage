@@ -680,7 +680,12 @@ let fidoDevices = [];
 
 function renderIdent() {
   const sec = $("#key-ident"); if (!sec) return;
-  const detected = capsProbed && (caps.piv || caps.fido || caps.token2_otp || caps.oath || !!info || !!fidoInfo || !!t2Info || !!oathInfo);
+  // The selected key's identity (model/serial), read on demand and cached. When
+  // present it is authoritative: it keeps the panel populated during a key switch
+  // (so it never flashes "no key detected") and picks the correct illustration
+  // for a known Token2 model even before the applet re-probe finishes.
+  const selId = (_selectedReader && _keyIdent[_selectedReader]) || null;
+  const detected = !!selId || (capsProbed && (caps.piv || caps.fido || caps.token2_otp || caps.oath || !!info || !!fidoInfo || !!t2Info || !!oathInfo));
   if (!detected) { sec.hidden = true; return; }
   sec.hidden = false;
 
@@ -688,9 +693,9 @@ function renderIdent() {
   let usbNameFresh = "";
   if (fidoInfo) { const d = fidoDevices.find((x) => x.path === fidoInfo.path); usbNameFresh = (d && (d.product || d.manufacturer)) || ""; }
   usbNameFresh = usbNameFresh || _keyName || "";
-  const modelFresh = (info && info.model && info.model.model) || caps.model || "";
-  const revFresh   = caps.revision || (info && info.model && info.model.revision) || (t2Info && t2Info.model && t2Info.model.revision) || "";
-  const serialFresh= caps.serial || (info && (info.serial_full || info.serial)) || (t2Info && t2Info.serial) || "";
+  const modelFresh = (selId && selId.model) || (info && info.model && info.model.model) || caps.model || "";
+  const revFresh   = (selId && selId.revision) || caps.revision || (info && info.model && info.model.revision) || (t2Info && t2Info.model && t2Info.model.revision) || "";
+  const serialFresh= (selId && selId.serial) || caps.serial || (info && (info.serial_full || info.serial)) || (t2Info && t2Info.serial) || "";
 
   // The cache exists only to survive a transient empty read on the SAME key. If the
   // key identity changed (different serial or product name), wipe the cache so a new
@@ -1089,9 +1094,34 @@ async function guidedFidoReset() {
   const msg = (t, bad) => { const m = $("#reset-msg"); if (m) { m.textContent = t || ""; m.classList.toggle("bad", !!bad); } };
 
   let cancelled = false;
-  const cancel = () => { cancelled = true; };
-  $("#btn-reset-cancel").onclick = cancel;
+  // Close the dialog at once so Cancel always feels instant; the flow's guard()
+  // checks then unwind the background steps (and the finally cleans up).
+  const cancel = () => { cancelled = true; try { dlg.close(); } catch (_) {} };
+  $("#btn-reset-cancel").onclick = (e) => { if (e) e.preventDefault(); cancel(); };
   dlg.oncancel = (e) => { e.preventDefault(); cancel(); };   // Esc -> cancel the flow, not just close
+
+  // Warning vs step-by-step mode of the dialog.
+  const setWarnMode = (on) => {
+    const intro = $("#reset-intro"), steps = $("#reset-steps"), warn = $("#reset-warning"), m = $("#reset-msg");
+    if (intro) intro.hidden = on; if (steps) steps.hidden = on; if (m) m.hidden = on;
+    if (warn) warn.hidden = !on;
+  };
+
+  // A FIDO2 factory reset is only accepted in the brief window after THE key
+  // powers up, and with several keys connected we can't guarantee the applet
+  // opens the freshly-powered one. So if more than one key is present, don't run
+  // the step-by-step flow at all — just warn and offer Cancel.
+  let keyN = 0;
+  try { keyN = ((await invoke("enumerate_keys")) || []).length; } catch (_) {}
+  if (keyN > 1) {
+    setWarnMode(true);
+    const warn = $("#reset-warning");
+    if (warn) warn.textContent = "More than one security key is connected. A factory reset must be done with only the key you want to reset plugged in. Unplug your other keys, then open this again.";
+    dlg.showModal();
+    _resetBusy = false;   // nothing async runs in warning mode; Cancel just closes
+    return;
+  }
+  setWarnMode(false);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const guard = () => { if (cancelled) throw new Error("__cancelled__"); };
 
@@ -1811,14 +1841,27 @@ async function refreshCaps() {
   }
   // No session: safe to probe. Cache by reader signature so we don't re-probe the
   // same key every second.
-  const sig = ($("#oath-reader") && $("#oath-reader").value) || "";
+  const sig = (_selectedReader || "") + "|" + (($("#oath-reader") && $("#oath-reader").value) || "");
   try {
-    let probed = await invoke("key_capabilities", {});
+    // Probe only the selected reader ONLY in the genuine multi-key state where that
+    // reader is actually present now. In any transitional state — a reset's
+    // unplug/replug, a key just removed, single-key — fall back to the full scan,
+    // so detection is never scoped to a stale or absent reader.
+    const useScoped = !!_selectedReader && Array.isArray(_keyList) && _keyList.length >= 2 && _keyList.some((k) => k.reader === _selectedReader);
+    const probeCaps = () => useScoped
+      ? invoke("key_capabilities_for", { reader: _selectedReader })
+      : invoke("key_capabilities", {});
+    let probed = await probeCaps();
     // one retry if the OTP applet is present but the serial/revision didn't read
     if (probed.token2_otp && !probed.revision) {
-      try { const p2 = await invoke("key_capabilities", {}); if (p2.revision) probed = p2; } catch (_) {}
+      try { const p2 = await probeCaps(); if (p2.revision) probed = p2; } catch (_) {}
     }
-caps = { piv: probed.piv, oath: probed.oath, token2_otp: probed.token2_otp, fido: probed.fido, openpgp: probed.openpgp, revision: probed.revision || "", model: probed.model || "", serial: probed.serial || "" };
+    // A key whose FIDO is HID-only (no CCID FIDO applet) still exposes FIDO2 —
+    // enumerate_keys paired the HID to this reader, so honour that flag.
+    const ent = useScoped ? _keyList.find((k) => k.reader === _selectedReader) : null;
+caps = { piv: probed.piv, oath: probed.oath, token2_otp: probed.token2_otp, fido: probed.fido || !!(ent && ent.has_hid), openpgp: probed.openpgp, revision: probed.revision || "", model: probed.model || "", serial: probed.serial || "" };
+    // cache the selected key's identity so its device-list row shows model/serial
+    if (useScoped && (probed.serial || probed.model)) _keyIdent[_selectedReader] = { reader: _selectedReader, serial: probed.serial || "", model: probed.model || "", revision: probed.revision || "" };
     plog(`refreshCaps probe -> piv=${probed.piv} otp=${probed.token2_otp} fido=${probed.fido} openpgp=${probed.openpgp} readers=${_presentReadersCount}`);
     // HID-only Token2 key (PIN+ Release2, no reader): OATH tunnels over CTAPHID.
     // Autodetect (cached) and mark OATH available so the OTP card is usable.
@@ -1895,7 +1938,7 @@ async function menuAction(mi) {
     case "reconnect": await reconnectAll(); break;
     case "disconnect": await disconnectAllApplets(); await teardown("Disconnected"); toast("Key disconnected"); break;
     case "diag": try { const d = await invoke("capabilities_debug"); let ohd = ""; try { ohd = await invoke("otp_hid_debug"); } catch (_) {} const otpcfg = t2Info && t2Info.config ? `\n=== OTP config (Token2 applet) ===\nraw: ${t2Info.config.raw}\nfido_version: ${t2Info.config.fido_version}\nhotp_supported: ${t2Info.config.hotp_supported}  totp_supported: ${t2Info.config.totp_supported}\nbutton_hotp_configured: ${t2Info.config.button_hotp_configured}\nbutton_hotp_unsupported: ${t2Info.config.button_hotp_unsupported}  (byte9 bit6 -> hides the Button-HOTP panel)\nhotp_numpad: ${t2Info.config.hotp_numpad}  hotp_long_press: ${t2Info.config.hotp_long_press}  ccid: ${t2Info.config.ccid}  nfc: ${t2Info.config.nfc}\n` : "\n(no Token2 OTP applet connected — open the OTP page first)\n";
-    const ui = `\n=== UI state ===\ncapsProbed: ${capsProbed}\ncaps: ${JSON.stringify(caps)}\nfidoDevices(${fidoDevices.length}): ${JSON.stringify(fidoDevices.map(d=>({p:d.product,t:d.transport})))}\nconnected: piv=${!!info} fido=${!!fidoInfo} otp=${!!t2Info} oath=${!!oathInfo}\nelevated(ui): ${isElevated}\nDevice Settings should show: ${(caps.token2_otp && (function(r){const m=/^R(\\d)(?:\\.(\\d))?/.exec(r||"");return m?parseInt(m[1])*10+(m[2]?parseInt(m[2]):0):0;})(caps.revision) >= 34) ? "Applets (R3.4+)" : (caps.token2_otp && (function(r){const m=/^R(\\d)(?:\\.(\\d))?/.exec(r||"");return m?parseInt(m[1])*10+(m[2]?parseInt(m[2]):0):0;})(caps.revision) > 0) ? "USB interfaces" : "hidden"}`; showText("Capability diagnostics", d + ui + "\n\n=== probe log ===\n" + _probeLog.join("\n") + otpcfg + "\n=== OTP-HID probe ===\n" + ohd, "capabilities.txt"); } catch (err) { toast(String(err), true); } break;
+    const ui = `\n=== UI state ===\ncapsProbed: ${capsProbed}\ncaps: ${JSON.stringify(caps)}\nfidoDevices(${fidoDevices.length}): ${JSON.stringify(fidoDevices.map(d=>({p:d.product,t:d.transport})))}\nconnected: piv=${!!info} fido=${!!fidoInfo} otp=${!!t2Info} oath=${!!oathInfo}\nelevated(ui): ${isElevated}\nDevice Settings should show: ${(caps.token2_otp && (function(r){const m=/^R(\\d)(?:\\.(\\d))?/.exec(r||"");return m?parseInt(m[1])*10+(m[2]?parseInt(m[2]):0):0;})(caps.revision) >= 34) ? "Applets (R3.4+)" : (caps.token2_otp && (function(r){const m=/^R(\\d)(?:\\.(\\d))?/.exec(r||"");return m?parseInt(m[1])*10+(m[2]?parseInt(m[2]):0):0;})(caps.revision) > 0) ? "USB interfaces" : "hidden"}`; let mk=""; try { const ks = await invoke("enumerate_keys"); mk = `\n=== Physical keys (enumerate_keys) ===\ncount: ${ks.length}\n` + ks.map((k,i)=>`[${i}] id=${k.id} transport=${k.transport} reader=${k.reader||"-"} readers=${JSON.stringify(k.readers)} has_hid=${k.has_hid} hid=${k.hid_path||"-"} serial=${k.serial||"-"} bus=${k.usb_bus} addr=${k.usb_addr} win=${k.win_node||"-"}`).join("\n"); } catch(e){ mk = `\n=== Physical keys (enumerate_keys) ===\nERROR (command missing or threw): ${e}`; } { const swEl=document.getElementById("key-list"); mk += `\n\n=== Switcher UI ===\nkey-list element present: ${!!swEl}\nlist visible: ${swEl?!swEl.hidden:false}\n_keyList length: ${(typeof _keyList!=="undefined"&&_keyList?_keyList.length:"undefined")}\n_selectedReader: ${(typeof _selectedReader!=="undefined"&&_selectedReader)||"(auto)"}\n_keyIdent: ${(typeof _keyIdent!=="undefined")?JSON.stringify(_keyIdent):"undefined"}`; } showText("Capability diagnostics", d + ui + mk + "\n\n=== probe log ===\n" + _probeLog.join("\n") + otpcfg + "\n=== OTP-HID probe ===\n" + ohd, "capabilities.txt"); } catch (err) { toast(String(err), true); } break;
     case "exit": { if (info) await disconnect().catch(() => {}); if (fidoInfo) await fidoDisconnect().catch(() => {}); if (oathInfo || t2Info) await oathDisconnect().catch(() => {}); await invoke("exit_app"); break; }
     // OTP
     case "otp-accounts": if (await need("oath")) { showPage("oath"); if (t2Info) { const locked = t2Info.pin.set && !t2Info.pin.verified; $("#oath-unlock").hidden = !locked; $("#oath-accounts").hidden = locked; if (!locked) await loadT2(); } else if (oathInfo) { $("#oath-unlock").hidden = oathInfo.unlocked; $("#oath-accounts").hidden = !oathInfo.unlocked; if (oathInfo.unlocked) await loadOath(); } } break;
@@ -2157,6 +2200,136 @@ function updateStatus() {
 }
 setInterval(updateStatus, 800);
 
+// ---- Multi-key device list (P1) ---------------------------------------------
+// A selectable list of the present physical keys in the left sidebar, shown only
+// when two or more are present. Picking one pins every applet session to that
+// key's reader (pickReader). With one key the list is hidden and behaviour is
+// unchanged.
+
+// A human label for a key row: the real Token2 model when we have read it, else
+// a tidy fallback. The serial / transport go on the row's second line.
+// Tidy a PC/SC reader name (which PC/SC derives from the USB product string) into
+// a label: drop the trailing slot index, space out the "(PID)" suffix.
+function prettyReaderName(s) {
+  s = String(s || "").trim();
+  if (!s) return "";
+  s = s.replace(/\s+\d+$/, "");
+  s = s.replace(/\(([0-9a-fA-F]{4})\)/, " ($1)");
+  return s.replace(/\s{2,}/g, " ").trim();
+}
+function keyRowTitle(k, i) {
+  const id = k && k.reader ? _keyIdent[k.reader] : null;
+  if (id && id.model) return id.model;                               // best: real Token2 model
+  const raw = prettyReaderName((k && (k.reader || k.label)) || "");  // else the USB/reader product name
+  return raw || `${T("Key")} ${i + 1}`;
+}
+function keyRowSub(k) {
+  const id = k && k.reader ? _keyIdent[k.reader] : null;
+  const serial = (id && id.serial) || (k && k.serial) || "";
+  const t = k && k.transport === "nfc" ? T("NFC") : T("USB");
+  const bits = [t];
+  if (k && k.has_hid) bits.push("FIDO");
+  if (serial) bits.push(serial);
+  return bits.join(" · ");
+}
+function keyRowValue(k, i) {
+  return (k && k.reader) || ("__hid__" + ((k && k.hid_path) || i));
+}
+
+function renderDeviceList() {
+  const box = $("#key-list");
+  if (!box) return;
+  const list = Array.isArray(_keyList) ? _keyList : [];
+  if (list.length < 2) {
+    // single / zero key: pure auto-detect, no list.
+    if (_selectedReader && !list.some((k) => k.reader === _selectedReader)) _selectedReader = null;
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  // multi-key: make sure the pin is valid; default to the auto choice
+  // (the first entry that has a CCID reader).
+  if (!_selectedReader || !list.some((k) => k.reader === _selectedReader)) {
+    const first = list.find((k) => k.reader);
+    _selectedReader = first ? first.reader : null;
+  }
+  box.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "kl-head";
+  head.textContent = T("Keys");
+  box.append(head);
+  list.forEach((k, i) => {
+    const val = keyRowValue(k, i);
+    const selected = (k.reader && k.reader === _selectedReader);
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "kl-row" + (selected ? " active" : "");
+    row.setAttribute("role", "tab");
+    row.setAttribute("aria-selected", selected ? "true" : "false");
+    row.dataset.reader = val;
+    row.innerHTML =
+      `<span class="kl-dot"></span>` +
+      `<span class="kl-text"><span class="kl-title"></span><span class="kl-sub"></span></span>`;
+    row.querySelector(".kl-title").textContent = keyRowTitle(k, i);
+    row.querySelector(".kl-sub").textContent = keyRowSub(k);
+    row.title = (k.reader || k.label || "");
+    row.addEventListener("click", () => selectKey(val));
+    box.append(row);
+  });
+  box.hidden = false;
+}
+
+// Refresh the present-key list from the backend. enumerate_keys returns only USB
+// topology (cheap); the per-key model/serial is read separately by identify_keys,
+// which SELECTs an applet, so we do it only while no session is held and only for
+// keys we have not already identified. Both run on a presence transition, never
+// on every poll tick.
+async function refreshKeyList() {
+  try { _keyList = (await invoke("enumerate_keys")) || []; }
+  catch (_) { _keyList = []; }
+  // prune identity cache for keys no longer present
+  const present = new Set(_keyList.map((k) => k.reader).filter(Boolean));
+  for (const r of Object.keys(_keyIdent)) if (!present.has(r)) delete _keyIdent[r];
+  // Read model/serial for present CCID keys we don't know yet. Only on Home, where
+  // no applet operation is in flight, so SELECT-ing the OTP applet is safe. Don't
+  // cache an empty read, so a key that needed a moment is retried next time.
+  if (page === "home") {
+    // The selected key's identity is read by the (scoped) capability probe, so
+    // only identify the OTHER present keys here.
+    const need = _keyList.map((k) => k.reader).filter((r) => r && r !== _selectedReader && !(_keyIdent[r] && (_keyIdent[r].serial || _keyIdent[r].model)));
+    if (need.length) {
+      try {
+        const idents = (await invoke("identify_keys", { readers: need })) || [];
+        for (const it of idents) if (it && it.reader && (it.serial || it.model)) _keyIdent[it.reader] = it;
+      } catch (_) {}
+    }
+  }
+  renderDeviceList();
+  renderIdent();
+}
+
+// Pin the app to the key the user picked, then rebind the session WITHOUT
+// flashing the "no key" state: the identity header keeps showing the target
+// key (from the cache) while the applet session tears down and re-probes.
+async function selectKey(reader) {
+  const r = reader && !String(reader).startsWith("__hid__") ? reader : null;
+  if (r === _selectedReader) return;
+  _selectedReader = r;
+  _switching = true;
+  renderDeviceList();   // move the highlight at once
+  renderIdent();        // paint the new key's model/serial/image from cache
+  renderHome();         // show the loading state in the main panel at once
+  try {
+    await runExclusive(async () => { await teardown(undefined, true); _lastPresence = ""; _retryUntil = 0; });
+    await poll();
+  } finally {
+    _switching = false;
+    renderDeviceList();  // refresh labels (identity may have just been read)
+    renderIdent();
+    renderHome();        // final state once the new key is probed
+  }
+}
+
 // ================= connection state machine (single, serialized) =============
 // One poller reads presence() ~1s and reconciles: connect on insert, tear down
 // on removal, retry transient failures with backoff. All device work goes
@@ -2177,6 +2350,29 @@ function plog(m){ _probeLog.push(`${(performance.now()/1000).toFixed(1)}s ${m}`)
 let _retryUntil = 0;      // suppress reconnect spam after a failed attempt
 let _autoConnect = true;  // may be turned off if the user explicitly disconnects (future)
 
+// Multi-key (P1): the physical keys currently present (from enumerate_keys), and
+// the reader the user has pinned the app to. _selectedReader is null in the
+// single-key case (pure auto-detect, unchanged behaviour); it holds a reader
+// name only while two or more keys are present and the user picked one.
+let _keyList = [];
+let _selectedReader = null;
+// Per-key identity (Token2 model + serial), read on demand and cached by reader
+// name so we never re-read a key we already know. { reader: {model,serial,revision} }
+let _keyIdent = {};
+// True while a key switch is rebinding. The capability re-probe rescans and
+// resets every card (~1-2 s with several keys), so during that window the Home
+// panel shows a "loading" state for the target key instead of flashing back to
+// "No key detected".
+let _switching = false;
+
+// The reader all applet sessions bind to: the user's pick when it is still
+// present, else the auto choice (Token2 reader, else the first reader). This is
+// the single point where "which key" is decided.
+function pickReader(p) {
+  if (_selectedReader && p && Array.isArray(p.readers) && p.readers.includes(_selectedReader)) return _selectedReader;
+  return (p && (p.token2_reader || (p.readers && p.readers[0]))) || null;
+}
+
 function anyConnected() { return !!(info || fidoInfo || oathInfo || t2Info); }
 
 async function readPresence() {
@@ -2184,7 +2380,7 @@ async function readPresence() {
   catch (_) { return { readers: [], fido_devices: 0, token2_reader: null }; }
 }
 
-async function teardown(reason) {
+async function teardown(reason, keepIdent) {
   clearInterval(oathTimer); oathTimer = null;
   try { if (info) await invoke("disconnect"); } catch (_) {}
   try { if (fidoInfo) await invoke("fido_disconnect"); } catch (_) {}
@@ -2196,17 +2392,26 @@ async function teardown(reason) {
   $("#oath-unlock") && ($("#oath-unlock").hidden = true);
   $("#oath-accounts") && ($("#oath-accounts").hidden = true);
   $("#oath-pw") && ($("#oath-pw").value = "");
-  caps = { piv: false, oath: false, token2_otp: false, fido: false, openpgp: false, revision: "", model: "", serial: "" };
-  capsProbed = false;
-  _keyName = "";
-  _identCache = { usbName: "", modelName: "", revision: "", serial: "", appsStr: "" }; _noteCache = {}; { const nr = $("#di-note-row"); if (nr) nr.hidden = true; }
+  // When switching keys (keepIdent) we keep the whole detected view — the
+  // capabilities, the Home panel and the identity header — showing the previous
+  // state until the new key's probe replaces it, so nothing ever flashes back to
+  // "No key detected" during the rebind. _capsForKey is still cleared below, so
+  // the probe always re-runs and overwrites these with the new key's values.
+  if (!keepIdent) {
+    caps = { piv: false, oath: false, token2_otp: false, fido: false, openpgp: false, revision: "", model: "", serial: "" };
+    capsProbed = false;
+    _keyName = "";
+    _identCache = { usbName: "", modelName: "", revision: "", serial: "", appsStr: "" }; _noteCache = {}; { const nr = $("#di-note-row"); if (nr) nr.hidden = true; }
+  }
   _capsForKey = "";
   _lastPresence = "";
   fidoBioPin = "";
   // clear the Home device-info panel
-  const hi = $("#home-info"); if (hi) hi.hidden = true;
-  ["di-model","di-rev","di-serial","di-apps","di-access"].forEach((id) => { const e = $("#" + id); if (e) e.textContent = "—"; });
-  { const s2 = $("#key-ident"); if (s2) s2.hidden = true; const nm = $("#ident-name"); if (nm) nm.textContent = "Security key"; const ib = $("#ident-illus"); if (ib) ib.innerHTML = ""; }
+  if (!keepIdent) { const hi = $("#home-info"); if (hi) hi.hidden = true; }
+  if (!keepIdent) {
+    ["di-model","di-rev","di-serial","di-apps","di-access"].forEach((id) => { const e = $("#" + id); if (e) e.textContent = "—"; });
+    { const s2 = $("#key-ident"); if (s2) s2.hidden = true; const nm = $("#ident-name"); if (nm) nm.textContent = "Security key"; const ib = $("#ident-illus"); if (ib) ib.innerHTML = ""; }
+  }
   ["key-box","fido-dev-box","t2otp-dev-box","oath-dev-box"].forEach((id) => { const e = $("#" + id); if (e) e.hidden = true; });
   ["k-serial","k-model","k-version","k-mgm","k-pin-retries","f-product","f-firmware","f-versions","f-aaguid","o-version","o-devid","t-serial","t-fido"].forEach((id) => { const e = $("#" + id); if (e) e.textContent = ""; });
   if (["piv","fido","oath","fido-settings","otp-protection","settings"].includes(page)) showPage("home"); else if (page === "home") renderHome();
@@ -2223,7 +2428,8 @@ async function connectFido(p) {
   _fidoMsgShown = false;
   // over NFC or with an external reader, token2_reader may be null; fall back to
   // reader 0. fido_connect_ccid scans all pcsc slots internally to find the card.
-  const idx = p.token2_reader ? Math.max(0, p.readers.indexOf(p.token2_reader)) : (p.readers.length ? 0 : -1);
+  const br = pickReader(p);
+  const idx = br ? Math.max(0, p.readers.indexOf(br)) : (p.readers.length ? 0 : -1);
   const tryHid = async () => {
     await loadFidoDevices();
     if ($("#fido-device") && $("#fido-device").value) { try { await fidoConnect(); return !!fidoInfo; } catch (_) {} }
@@ -2276,7 +2482,7 @@ async function disconnectAllApplets() {
 // Connect one applet. want == null means "just detect" — probe capabilities
 // without opening an applet (so Home shows the right cards without holding the card).
 async function connectPresent(p, want) {
-  let reader = p.token2_reader || p.readers[0];
+  let reader = pickReader(p);
   if (reader && typeof reader !== "string") reader = String(reader.name || reader.reader || "");
 
   if (want == null) {
@@ -2327,11 +2533,13 @@ async function poll() {
     _lastPresence = sig;
     plog(`poll readers=${p.readers.length} [${p.readers.join(",")}] fido=${p.fido_devices} prev=${_prevReaders} appeared=${readersAppeared} changed=${changed}`);
     if (changed) _otpHidCache = undefined; // re-probe HID-OTP on any plug/unplug
+    // Refresh the physical-key list (and the switcher) only on a transition.
+    if (changed) { try { await refreshKeyList(); } catch (_) {} }
     // Clean handover: if a key is connected but the present primary reader no longer
     // matches it (a different key was plugged), tear everything down so no stale key
     // data (name, serial, caps) lingers; the auto-connect below binds the new key.
     if (changed && (info || t2Info || oathInfo)) {
-      const primary = p.token2_reader || p.readers[0] || "";
+      const primary = pickReader(p) || "";
       const connectedReader = (info && info.reader) || _keyName || "";
       if (primary && connectedReader && primary !== connectedReader) {
         await teardown("Switched key");
@@ -2343,7 +2551,7 @@ async function poll() {
     // the reader stays plugged (USB smart-card reader or NFC). This is what the
     // reader-name signature above cannot see. (HID-OTP has no reader; skip it.)
     if ((info || oathInfo || t2Info) && !_otpHidActive) {
-      const boundReader = (info && info.reader) || p.token2_reader || p.readers[0] || "";
+      const boundReader = (info && info.reader) || pickReader(p) || "";
       if (boundReader) {
         const nowAtr = cardMap[boundReader];
         if (changed) {
@@ -2460,6 +2668,9 @@ async function poll() {
 
 async function rescanAll() { _retryUntil = 0; _lastPresence = ""; await poll(); }
 
+// Multi-key selection lives in the sidebar device list (renderDeviceList); each
+// row wires its own click to selectKey.
+
 // Wireframe illustration of the detected key, chosen from the model name / serial.
 // Generic USB-A key when the form factor is unknown. Line-art in brand colour.
 function keyIllustration(model, serial) {
@@ -2492,11 +2703,24 @@ function settingsAvail() {
   return n > 0 || !!caps.token2_otp; // known revision, or any Token2 OTP-applet key (unlisted prefix)
 }
 function renderHome() {
+  // Prefer the selected key's cached identity (per-key correct in multi-key mode).
+  const selId = (_selectedReader && _keyIdent[_selectedReader]) || null;
+  // Loading state: during a key switch, or while a key is present but not yet
+  // probed, show a spinner for the target key rather than "No key detected".
+  const busy = _switching || (!capsProbed && ((Array.isArray(_keyList) && _keyList.length > 0) || _presentReadersCount > 0));
+  if (busy) {
+    const label = (selId && selId.model) ? `Token2 ${selId.model}` : "Loading key…";
+    const t = $("#home-title"); if (t) { t.innerHTML = '<span class="spin" aria-hidden="true"></span>'; t.append(document.createTextNode(label)); }
+    $("#home-sub").textContent = _switching ? "Switching key…" : "Reading the security key…";
+    const box = $("#home-cards"); if (box) box.innerHTML = "";
+    return;
+  }
   const detected = capsProbed && (caps.piv || caps.fido || caps.token2_otp || caps.oath);
   const connected = detected; // cards are shown from detected capabilities
-  const serial = (t2Info && t2Info.serial) || (info && info.serial_full) || "";
-  const model = (t2Info && t2Info.model) || (info && info.model);
-  $("#home-title").textContent = detected ? (model ? `Token2 ${model.model}` : "Security key detected") : "No key detected";
+  const serial = (selId && selId.serial) || (t2Info && t2Info.serial) || (info && info.serial_full) || "";
+  const modelName = (selId && selId.model) || (t2Info && t2Info.model && t2Info.model.model) || (info && info.model && info.model.model) || "";
+  const revision = (selId && selId.revision) || caps.revision || "";
+  $("#home-title").textContent = detected ? (modelName ? `Token2 ${modelName}` : "Security key detected") : "No key detected";
   if (detected) {
     const bits = [];
     if (caps.piv) bits.push("PIV");
@@ -2504,7 +2728,7 @@ function renderHome() {
     if (caps.oath && !caps.token2_otp) bits.push("OATH");
     if (caps.fido) bits.push("FIDO2");
     if (caps.openpgp) bits.push("OpenPGP");
-    const rev = caps.revision ? ` · ${caps.revision}` : "";
+    const rev = revision ? ` · ${revision}` : "";
     $("#home-sub").textContent = (serial ? `Serial ${serial}${rev} · ` : rev ? rev.slice(3) + " · " : "") + (bits.length ? bits.join(", ") : "no applications detected");
   } else {
     $("#home-sub").textContent = "Insert a security key — it is detected automatically.";

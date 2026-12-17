@@ -1342,6 +1342,104 @@ pub fn key_capabilities(busy_reader: Option<String>, busy_has_piv: Option<bool>,
     Ok(caps)
 }
 
+/// Capabilities of ONE reader, probed directly. Used on a key switch and on the
+/// Home re-probe when a specific key is selected, so we connect to and reset only
+/// that card instead of rescanning and resetting every present card (slow with
+/// several keys). It is also per-key accurate, unlike the all-readers merge of
+/// `key_capabilities`. A reader that can't be reached (key/card removed) yields an
+/// empty result, which the caller treats as "not detected".
+#[tauri::command]
+pub fn key_capabilities_for(reader: String) -> R<KeyCapabilities> {
+    use pcsc::{Context, Protocols, Scope, ShareMode};
+    let mut caps = KeyCapabilities::default();
+    let aids: [&[u8]; 5] = [
+        &[0xa0, 0x00, 0x00, 0x03, 0x08],                   // PIV
+        &[0xa0, 0x00, 0x00, 0x05, 0x27, 0x21, 0x01],       // OATH
+        &[0xf0, 0x00, 0x00, 0x01, 0x4f, 0x74, 0x70, 0x01], // Token2 OTP
+        &[0xd2, 0x76, 0x00, 0x01, 0x24, 0x01],             // OpenPGP
+        &[0xa0, 0x00, 0x00, 0x06, 0x47, 0x2f, 0x00, 0x01], // FIDO applet
+    ];
+    let ctx = match Context::establish(Scope::User) { Ok(c) => c, Err(_) => return Ok(caps) };
+    let cname = match CString::new(reader.as_str()) { Ok(c) => c, Err(_) => return Ok(caps) };
+    let sel = |card: &pcsc::Card, aid: &[u8]| -> bool {
+        let mut a = vec![0x00u8, 0xa4, 0x04, 0x00, aid.len() as u8];
+        a.extend_from_slice(aid);
+        let mut rb = vec![0u8; 258];
+        card.transmit(&a, &mut rb).ok().and_then(|r| {
+            if r.len() >= 2 { let sw = ((r[r.len() - 2] as u16) << 8) | r[r.len() - 1] as u16; Some(sw == 0x9000 || sw >> 8 == 0x61) } else { None }
+        }).unwrap_or(false)
+    };
+    let mut card = match ctx.connect(cname.as_c_str(), ShareMode::Shared, Protocols::ANY) {
+        Ok(c) => c,
+        Err(_) => return Ok(caps), // key/card gone: empty = not detected
+    };
+    let probe = |card: &pcsc::Card| [sel(card, aids[0]), sel(card, aids[1]), sel(card, aids[2]), sel(card, aids[3]), sel(card, aids[4])];
+    let mut flags = probe(&card);
+    // Same transient-first-SELECT retry as key_capabilities.
+    if (flags[2] || flags[4]) && !flags[0] && !flags[3] {
+        if (&mut card).reconnect(ShareMode::Shared, Protocols::ANY, pcsc::Disposition::ResetCard).is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let f2 = probe(&card);
+            for i in 0..5 { flags[i] = flags[i] || f2[i]; }
+        }
+    }
+    // Serial + model from the OTP applet (FIDO-applet fallback for FIDO2-only keys).
+    if flags[2] {
+        let mut selc = vec![0x00u8, 0xa4, 0x04, 0x00, aids[2].len() as u8];
+        selc.extend_from_slice(aids[2]);
+        let _ = transmit_apdu(&card, &selc);
+        let mut req = vec![0x80u8, 0x33, 0x00, 0x00, 18, 0xd1, 0x10];
+        req.extend_from_slice(&[0u8; 16]);
+        if let Ok(d) = transmit_apdu(&card, &req) {
+            if d.len() >= 3 && d[0] == 0xd1 {
+                let len = d[1] as usize;
+                if 2 + len <= d.len() {
+                    let serial = String::from_utf8_lossy(&d[2..2 + len]).into_owned();
+                    caps.serial = serial.clone();
+                    if let Some(m) = crate::t2model::from_serial(&serial) {
+                        caps.revision = m.revision.clone();
+                        caps.model = m.model.clone();
+                    }
+                }
+            }
+        }
+    }
+    if caps.serial.is_empty() && flags[4] {
+        let mut selc = vec![0x00u8, 0xa4, 0x04, 0x00, aids[4].len() as u8];
+        selc.extend_from_slice(aids[4]);
+        let _ = transmit_apdu(&card, &selc);
+        if let Ok(d) = transmit_apdu(&card, &[0x80u8, 0xe3, 0xee, 0x80, 0x00]) {
+            if d.len() >= 2 && d[0] == 0x80 {
+                let body = &d[2..];
+                let mut j = 0usize;
+                while j + 2 <= body.len() {
+                    let t = body[j];
+                    let l = body[j + 1] as usize;
+                    if j + 2 + l > body.len() { break; }
+                    if t == 0x82 {
+                        caps.serial = String::from_utf8_lossy(&body[j + 2..j + 2 + l]).trim_matches(char::from(0)).to_string();
+                        break;
+                    }
+                    j += 2 + l;
+                }
+            }
+        }
+    }
+    // Leave the card clean for the next opener.
+    let _ = (&mut card).reconnect(ShareMode::Shared, Protocols::ANY, pcsc::Disposition::ResetCard);
+    if flags.iter().any(|&x| x) {
+        caps.piv = flags[0];
+        caps.oath = flags[1];
+        caps.token2_otp = flags[2];
+        caps.openpgp = flags[3];
+        if flags[4] { caps.fido = true; } // real FIDO applet (NFC / non-Token2)
+        let rname = reader.to_uppercase();
+        let contactless = rname.contains("CONTACTLESS") || rname.contains("NFC") || rname.contains("PICC") || rname.contains(" CL");
+        if flags[2] && !contactless { caps.fido = true; } // Token2 USB: FIDO tunnels over OTP
+    }
+    Ok(caps)
+}
+
 // ------------------------------------------------- device presence snapshot --
 #[derive(Serialize, Clone, Default)]
 pub struct Presence {
@@ -1587,6 +1685,92 @@ extern "C" { #[link_name = "geteuid"] fn libc_geteuid() -> u32; }
 
 #[derive(serde::Serialize, Clone)]
 pub struct FidoEnvironment { pub elevated: bool, pub os: String, pub privileged: bool }
+
+/// Per-key identity (Token2 model + serial), read on demand for the multi-key
+/// device list. Keyed by CCID reader name so the UI can match it to an
+/// `enumerate_keys` entry.
+#[derive(serde::Serialize, Clone, Default)]
+pub struct KeyIdent {
+    pub reader: String,
+    pub serial: String,
+    pub model: String,
+    pub revision: String,
+}
+
+/// Read the Token2 serial (and derived model/revision) for each of the given
+/// CCID readers. Non-intrusive: connect SHARED, SELECT the OTP applet and read
+/// the serial (falling back to the FIDO-applet vendor command on FIDO2-only
+/// keys), then release with `LeaveCard` (no reset). Intended to be called on a
+/// device-list refresh while no applet session is held, NOT on the presence
+/// poll. A reader that can't be read yields an entry with empty fields.
+#[tauri::command]
+pub fn identify_keys(readers: Vec<String>) -> Vec<KeyIdent> {
+    let otp_aid: &[u8] = &[0xf0, 0x00, 0x00, 0x01, 0x4f, 0x74, 0x70, 0x01];
+    let fido_aid: &[u8] = &[0xa0, 0x00, 0x00, 0x06, 0x47, 0x2f, 0x00, 0x01];
+    let ctx = match pcsc::Context::establish(pcsc::Scope::User) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::with_capacity(readers.len());
+    for r in readers {
+        let mut id = KeyIdent { reader: r.clone(), ..Default::default() };
+        if let Ok(cname) = CString::new(r.as_str()) {
+            if let Ok(card) =
+                ctx.connect(cname.as_c_str(), pcsc::ShareMode::Shared, pcsc::Protocols::ANY)
+            {
+                // Token2 OTP applet: SELECT then GET SERIAL (D1 10 ...).
+                let mut sel = vec![0x00u8, 0xa4, 0x04, 0x00, otp_aid.len() as u8];
+                sel.extend_from_slice(otp_aid);
+                if transmit_apdu(&card, &sel).is_ok() {
+                    let mut req = vec![0x80u8, 0x33, 0x00, 0x00, 18, 0xd1, 0x10];
+                    req.extend_from_slice(&[0u8; 16]);
+                    if let Ok(d) = transmit_apdu(&card, &req) {
+                        if d.len() >= 3 && d[0] == 0xd1 {
+                            let len = d[1] as usize;
+                            if 2 + len <= d.len() {
+                                id.serial = String::from_utf8_lossy(&d[2..2 + len]).into_owned();
+                            }
+                        }
+                    }
+                }
+                // FIDO2-only PIN+ keys (no OTP applet): vendor command over the
+                // FIDO applet, serial is TLV tag 0x82.
+                if id.serial.is_empty() {
+                    let mut selc = vec![0x00u8, 0xa4, 0x04, 0x00, fido_aid.len() as u8];
+                    selc.extend_from_slice(fido_aid);
+                    let _ = transmit_apdu(&card, &selc);
+                    if let Ok(d) = transmit_apdu(&card, &[0x80u8, 0xe3, 0xee, 0x80, 0x00]) {
+                        if d.len() >= 2 && d[0] == 0x80 {
+                            let body = &d[2..];
+                            let mut j = 0usize;
+                            while j + 2 <= body.len() {
+                                let t = body[j];
+                                let l = body[j + 1] as usize;
+                                if j + 2 + l > body.len() {
+                                    break;
+                                }
+                                if t == 0x82 {
+                                    id.serial = String::from_utf8_lossy(&body[j + 2..j + 2 + l])
+                                        .trim_matches(char::from(0))
+                                        .to_string();
+                                    break;
+                                }
+                                j += 2 + l;
+                            }
+                        }
+                    }
+                }
+                if let Some(m) = crate::t2model::from_serial(&id.serial) {
+                    id.model = m.model;
+                    id.revision = m.revision;
+                }
+                let _ = card.disconnect(pcsc::Disposition::LeaveCard);
+            }
+        }
+        out.push(id);
+    }
+    out
+}
 
 /// Diagnostic: probe each applet and report the SELECT status word + model, so
 /// capability-detection issues can be seen directly (T2_FIDO_DEBUG or the UI).

@@ -19,11 +19,35 @@ index b242cfa..e542136 100644
  	}
  
 diff --git a/src/credman.c b/src/credman.c
-index 898de14..f405800 100644
+index 898de14..8ab0eda 100644
 --- a/src/credman.c
 +++ b/src/credman.c
-@@ -282,8 +282,21 @@ credman_parse_rk(const cbor_item_t *key, const cbor_item_t *val, void *arg)
- 		return (cbor_decode_cred_id(val, &cred->attcred.id));
+@@ -277,22 +277,60 @@ credman_parse_rk(const cbor_item_t *key, const cbor_item_t *val, void *arg)
+ 
+ 	switch (cbor_get_uint8(key)) {
+ 	case 6:
+-		return (cbor_decode_user(val, &cred->user));
++		/*
++		 * Token2: tolerate an undecodable user record (e.g. a name or
++		 * displayName encoded as an indefinite-length CBOR string, or a
++		 * missing/empty user id) instead of failing the WHOLE relying-
++		 * party enumeration. The credential still lists; only its user
++		 * info is unavailable (shown as "no user info").
++		 */
++		if (cbor_decode_user(val, &cred->user) < 0)
++			fido_log_debug("%s: skip undecodable user", __func__);
++		return (0);
+ 	case 7:
+-		return (cbor_decode_cred_id(val, &cred->attcred.id));
++		/*
++		 * Token2: tolerate an undecodable credential id (e.g. an
++		 * unexpected length or encoding) rather than blanking the whole
++		 * relying party. Without the id this entry cannot be deleted
++		 * from the manager; remove it from the website instead.
++		 */
++		if (cbor_decode_cred_id(val, &cred->attcred.id) < 0)
++			fido_log_debug("%s: skip undecodable cred id", __func__);
++		return (0);
  	case 8:
  		if (cbor_decode_pubkey(val, &cred->attcred.type,
 -		    &cred->attcred.pubkey) < 0)
@@ -46,7 +70,26 @@ index 898de14..f405800 100644
  		cred->type = cred->attcred.type; /* XXX */
  		return (0);
  	case 10:
-@@ -444,7 +457,15 @@ credman_get_rk_wait(fido_dev_t *dev, const char *rp_id, fido_credman_rk_t *rk,
++		/*
++		 * Token2: tolerate an undecodable credProtect value rather than
++		 * failing the whole enumeration; the entry keeps the default
++		 * protection level.
++		 */
+ 		if (cbor_decode_uint64(val, &prot) < 0 || prot > INT_MAX ||
+ 		    fido_cred_set_prot(cred, (int)prot) != FIDO_OK)
+-			return (-1);
++			fido_log_debug("%s: skip credProtect", __func__);
+ 		return (0);
+ 	case 11:
+-		return (fido_blob_decode(val, &cred->largeblob_key));
++		/* Token2: tolerate an undecodable largeBlob key. */
++		if (fido_blob_decode(val, &cred->largeblob_key) < 0)
++			fido_log_debug("%s: skip largeblob key", __func__);
++		return (0);
+ 	default:
+ 		fido_log_debug("%s: cbor type", __func__);
+ 		return (0); /* ignore */
+@@ -444,7 +482,15 @@ credman_get_rk_wait(fido_dev_t *dev, const char *rp_id, fido_credman_rk_t *rk,
  	rp_dgst.ptr = dgst;
  	rp_dgst.len = sizeof(dgst);
  

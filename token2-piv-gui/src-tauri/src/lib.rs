@@ -9,3 +9,4 @@ pub mod t2otp_hid;
 pub mod t2model;
 pub mod piv;
 pub mod t2piv;
+pub mod keys;

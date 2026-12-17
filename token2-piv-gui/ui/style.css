@@ -549,3 +549,38 @@ h3 .ico, .lede .ico { width: 18px; height: 18px; flex-basis: 18px; }
   appearance:menulist;
 }
 .lang-select:hover{ background:var(--bg-soft); }
+/* Inline spinner for the Home "loading key" state during a switch. */
+.spin{
+  display:inline-block; width:0.72em; height:0.72em; margin-right:10px;
+  border:2px solid var(--border,#d7d7db); border-top-color:var(--brand,#e6007e);
+  border-radius:50%; vertical-align:middle; position:relative; top:-0.12em; animation:km-spin .7s linear infinite;
+}
+@keyframes km-spin{ to{ transform:rotate(360deg); } }
+
+/* Multi-key device list in the sidebar: shown only when two or more keys are
+   present. Each row selects a physical key; the active one is tinted. */
+#key-list{ display:flex; flex-direction:column; gap:6px; margin:0 0 16px; }
+#key-list[hidden]{ display:none; }
+#key-list .kl-head{
+  font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
+  color:var(--muted,#8a8f98); margin:2px 2px 4px;
+}
+#key-list .kl-row{
+  display:flex; align-items:center; justify-content:flex-start; gap:10px; width:100%;
+  padding:9px 11px; border:1px solid var(--border,#e3e3e6); border-radius:10px;
+  background:var(--bg-soft,#f6f6f7); color:inherit; cursor:pointer; text-align:left;
+  font:inherit; transition:border-color .12s, background .12s;
+}
+#key-list .kl-row:hover{ border-color:var(--brand,#e6007e); }
+#key-list .kl-row.active{
+  border-color:var(--brand,#e6007e);
+  background:color-mix(in srgb, var(--brand,#e6007e) 10%, transparent);
+}
+#key-list .kl-dot{
+  flex:0 0 auto; width:9px; height:9px; border-radius:50%;
+  background:var(--border,#c7c7cc);
+}
+#key-list .kl-row.active .kl-dot{ background:var(--brand,#e6007e); }
+#key-list .kl-text{ display:flex; flex-direction:column; min-width:0; }
+#key-list .kl-title{ font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#key-list .kl-sub{ font-size:11px; color:var(--muted,#8a8f98); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
