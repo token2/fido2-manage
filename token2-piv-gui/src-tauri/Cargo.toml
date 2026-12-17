@@ -38,6 +38,7 @@ sha2 = "0.10"
 rcgen = "0.13"
 time = "0.3"
 pcsc = "2"
+keyroost-hid = { git = "https://github.com/token2/keyroost", package = "keyroost-hid", rev = "8d31f06fdeb518e02d2c4dba420fb4e90013c634" }
 hmac = "0.12"
 sha1 = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
@@ -68,3 +69,4 @@ codegen-units = 1
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = ["Win32_Graphics_Gdi", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_Threading"] }
+keyroost-windevtree = { git = "https://github.com/token2/keyroost", package = "keyroost-windevtree", rev = "8d31f06fdeb518e02d2c4dba420fb4e90013c634" }

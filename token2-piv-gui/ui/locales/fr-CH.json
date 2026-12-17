@@ -526,6 +526,7 @@
  "fingerprint": "empreinte",
  "Does not match": "Ne correspond pas",
  "Key": "Clé",
+ "Keys": "Clés",
  "Key detected": "Clé détectée",
  "Admin PIN may only contain hex digits 0-9 and a-f.": "Le PIN admin ne peut contenir que des chiffres hex 0-9 et a-f.",
  "Admin PIN must have an even number of hex digits.": "Le PIN admin doit comporter un nombre pair de chiffres hex.",

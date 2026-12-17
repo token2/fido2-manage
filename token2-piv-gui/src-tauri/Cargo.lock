@@ -2276,6 +2276,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyroost-hid"
+version = "0.17.0"
+source = "git+https://github.com/token2/keyroost?rev=8d31f06fdeb518e02d2c4dba420fb4e90013c634#8d31f06fdeb518e02d2c4dba420fb4e90013c634"
+dependencies = [
+ "hidapi",
+ "keyroost-proto",
+ "keyroost-windevtree",
+]
+
+[[package]]
+name = "keyroost-proto"
+version = "0.17.0"
+source = "git+https://github.com/token2/keyroost?rev=8d31f06fdeb518e02d2c4dba420fb4e90013c634#8d31f06fdeb518e02d2c4dba420fb4e90013c634"
+
+[[package]]
+name = "keyroost-windevtree"
+version = "0.17.0"
+source = "git+https://github.com/token2/keyroost?rev=8d31f06fdeb518e02d2c4dba420fb4e90013c634#8d31f06fdeb518e02d2c4dba420fb4e90013c634"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4529,6 +4552,8 @@ dependencies = [
  "hidapi",
  "hmac",
  "image",
+ "keyroost-hid",
+ "keyroost-windevtree",
  "p256",
  "pbkdf2",
  "pcsc",
