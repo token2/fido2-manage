@@ -108,11 +108,18 @@ fn sw_err(what: &str, sw: u16) -> String {
 fn transmit(w: &Wire, hdr: &[u8; 4], data: &[u8]) -> R<(Vec<u8>, u16)> {
     let mut apdu = hdr.to_vec();
     if !data.is_empty() {
-        if data.len() <= 0xff {
-            apdu.push(data.len() as u8);
-        } else {
-            apdu.extend_from_slice(&[0x00, (data.len() >> 8) as u8, (data.len() & 0xff) as u8]);
+        // The Token2 OTP applet does not support extended-length APDUs. Emitting an
+        // extended Lc ("00 hi lo") to one that doesn't would make it read the leading
+        // 0x00 as a SHORT Lc of zero — i.e. a bodyless WRITE_SEED, which ERASES every
+        // account. Every legitimate command here fits in a short Lc (a sealed entry
+        // is <= ~240 bytes), so refuse anything larger rather than risk a misread.
+        if data.len() > 0xff {
+            return Err(format!(
+                "APDU body too large ({} bytes): this applet has no extended-length support; refusing to avoid a misread as a bodyless erase",
+                data.len()
+            ));
         }
+        apdu.push(data.len() as u8);
         apdu.extend_from_slice(data);
     }
     transmit_raw(w, &apdu)
@@ -610,40 +617,45 @@ pub async fn t2otp_config(state: State<'_, T2OtpState>) -> R<T2Config> {
 }
 
 /// READ_ALL with pagination; TOTP entries without button carry their current code.
+/// Factored out so the write path can snapshot the account list before and after a
+/// WRITE_SEED (see `t2otp_write`) — and because it is an authenticated round-trip,
+/// it also proves the applet session is still live before we dare write.
+fn list_entries(s: &mut T2OtpSession, ts: u64) -> R<Vec<T2Entry>> {
+    let c = s.wire.as_ref().unwrap();
+    let mut req = vec![0x03u8];
+    req.extend_from_slice(&ts.to_be_bytes());
+    let (d, sw) = transmit(c, &ENUM_CODES, &req)?;
+    if sw == 0x6a80 || sw == 0x6a83 {
+        return Ok(vec![]); // empty token
+    }
+    if sw == 0x6982 {
+        return Err("OTP PIN required: unlock first".into());
+    }
+    if sw != 0x9000 {
+        return Err(sw_err("ENUM_CODES", sw));
+    }
+    let mut all = Vec::new();
+    let mut page = maybe_decrypt(s, &d)?;
+    loop {
+        if page.is_empty() {
+            break;
+        }
+        let more = page[0] & 0x80 != 0;
+        page[0] &= 0x7f;
+        all.extend(parse_entries(&page, false)?);
+        if !more {
+            break;
+        }
+        let raw = cmd(c, "ENUM_CODES_CONTINUE", &ENUM_CONTINUE, &ts.to_be_bytes())?;
+        page = maybe_decrypt(s, &raw)?;
+    }
+    Ok(all)
+}
+
 #[tauri::command]
 pub async fn t2otp_list(state: State<'_, T2OtpState>) -> R<Vec<T2Entry>> {
     let ts = now()?;
-    with_session(&state, |s| {
-        let c = s.wire.as_ref().unwrap();
-        let mut req = vec![0x03u8];
-        req.extend_from_slice(&ts.to_be_bytes());
-        let (d, sw) = transmit(c, &ENUM_CODES, &req)?;
-        if sw == 0x6a80 || sw == 0x6a83 {
-            return Ok(vec![]); // empty token
-        }
-        if sw == 0x6982 {
-            return Err("OTP PIN required: unlock first".into());
-        }
-        if sw != 0x9000 {
-            return Err(sw_err("ENUM_CODES", sw));
-        }
-        let mut all = Vec::new();
-        let mut page = maybe_decrypt(s, &d)?;
-        loop {
-            if page.is_empty() {
-                break;
-            }
-            let more = page[0] & 0x80 != 0;
-            page[0] &= 0x7f;
-            all.extend(parse_entries(&page, false)?);
-            if !more {
-                break;
-            }
-            let raw = cmd(c, "ENUM_CODES_CONTINUE", &ENUM_CONTINUE, &ts.to_be_bytes())?;
-            page = maybe_decrypt(s, &raw)?;
-        }
-        Ok(all)
-    })
+    with_session(&state, |s| list_entries(s, ts))
 }
 
 /// READ_ONE: always returns the code (HOTP advances; button entries wait for a touch).
@@ -699,9 +711,30 @@ pub async fn t2otp_write(
     clear.extend_from_slice(account.as_bytes());
     clear.push(seed.len() as u8);
     clear.extend_from_slice(&seed);
+    let ts = now()?;
     with_session(&state, |s| {
         let blob = seal_write(s, &clear, &IV_ENTRY)?;
-        cmd(s.wire.as_ref().unwrap(), "WRITE_SEED", &WRITE_SEED, &blob).map(|_| ())
+        // SAFETY: a bodyless WRITE_SEED erases EVERY account (see t2otp_erase_all).
+        // A valid sealed entry is always >= one AES block; refuse anything the
+        // applet could read as an empty body, so a write can never become a wipe.
+        if blob.len() < 16 {
+            return Err("internal error: refusing to send a suspiciously small OTP write (a bodyless WRITE_SEED would erase the whole card)".into());
+        }
+        // Prove the applet session is live and snapshot the account count BEFORE
+        // writing. If the card was reset and our session is stale, this read fails
+        // and we abort here — rather than sealing under stale keys and sending a
+        // WRITE_SEED the applet can't decrypt (which can wipe the card).
+        let before = list_entries(s, ts)?.len();
+        cmd(s.wire.as_ref().unwrap(), "WRITE_SEED", &WRITE_SEED, &blob)?;
+        // Verify the write did not shrink the store. A successful add keeps or
+        // grows the count; a drop means the applet erased — surface it loudly.
+        let after = list_entries(s, ts)?.len();
+        if after < before {
+            return Err(format!(
+                "OTP WRITE FAILED VERIFICATION: account count fell {before} -> {after}. The card may have been erased — stop and restore from backup before writing again."
+            ));
+        }
+        Ok(())
     })
 }
 
@@ -712,9 +745,23 @@ pub async fn t2otp_delete(state: State<'_, T2OtpState>, app: String, account: St
     clear.push(account.len() as u8);
     clear.extend_from_slice(account.as_bytes());
     clear.push(0);
+    let ts = now()?;
     with_session(&state, |s| {
         let blob = seal_write(s, &clear, &IV_ENTRY)?;
-        cmd(s.wire.as_ref().unwrap(), "DELETE", &WRITE_SEED, &blob).map(|_| ())
+        if blob.len() < 16 {
+            return Err("internal error: refusing a suspiciously small OTP delete (a bodyless WRITE_SEED would erase the whole card)".into());
+        }
+        let before = list_entries(s, ts)?.len();
+        cmd(s.wire.as_ref().unwrap(), "DELETE", &WRITE_SEED, &blob)?;
+        // A delete removes at most one account. If more than one vanished, the
+        // applet erased — abort loudly rather than let it pass as a normal delete.
+        let after = list_entries(s, ts)?.len();
+        if before > after + 1 {
+            return Err(format!(
+                "OTP DELETE removed more than one account ({before} -> {after}). The card may have been erased — stop and restore from backup."
+            ));
+        }
+        Ok(())
     })
 }
 
