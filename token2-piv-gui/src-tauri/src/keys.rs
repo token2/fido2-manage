@@ -176,47 +176,48 @@ fn id_for(dev: Option<&UsbDeviceKey>, fallback: &str) -> String {
 /// reader(s) and FIDO-HID interface into a single entry.
 #[tauri::command]
 pub fn enumerate_keys() -> Vec<KeyEntry> {
-    let ctx = match Context::establish(Scope::User) {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
+    let mut entries: Vec<KeyEntry> = Vec::new();
 
     // --- CCID side: readers with a card present ---
-    let present = present_readers(&ctx);
-    let rkeys = reader_dev_keys(&ctx, &present);
-    let mut entries: Vec<KeyEntry> = Vec::new();
-    for (name, dev) in present.into_iter().zip(rkeys) {
-        let contactless = is_contactless(&name);
-        // Merge contact + contactless slots of the same physical device.
-        if dev.is_some() {
-            if let Some(e) = entries
-                .iter_mut()
-                .find(|e| same_usb_device(e.dev.as_ref(), dev.as_ref()))
-            {
-                e.readers.push(name.clone());
-                let primary_cl = e.reader.as_deref().map(is_contactless).unwrap_or(false);
-                if primary_cl && !contactless {
-                    e.reader = Some(name.clone());
-                    e.transport = "usb".to_string();
+    // Only when PC/SC is available. On Linux pcscd may be stopped (no reader) or
+    // absent; that must NOT suppress the HID side below, so a FIDO-HID key still
+    // lists even with no smart-card service.
+    if let Ok(ctx) = Context::establish(Scope::User) {
+        let present = present_readers(&ctx);
+        let rkeys = reader_dev_keys(&ctx, &present);
+        for (name, dev) in present.into_iter().zip(rkeys) {
+            let contactless = is_contactless(&name);
+            // Merge contact + contactless slots of the same physical device.
+            if dev.is_some() {
+                if let Some(e) = entries
+                    .iter_mut()
+                    .find(|e| same_usb_device(e.dev.as_ref(), dev.as_ref()))
+                {
+                    e.readers.push(name.clone());
+                    let primary_cl = e.reader.as_deref().map(is_contactless).unwrap_or(false);
+                    if primary_cl && !contactless {
+                        e.reader = Some(name.clone());
+                        e.transport = "usb".to_string();
+                    }
+                    continue;
                 }
-                continue;
             }
+            let (bus, addr, node) = dev.as_ref().map(bus_addr).unwrap_or((None, None, None));
+            entries.push(KeyEntry {
+                id: id_for(dev.as_ref(), &format!("reader:{name}")),
+                label: name.clone(),
+                transport: if contactless { "nfc".into() } else { "usb".into() },
+                reader: Some(name.clone()),
+                readers: vec![name.clone()],
+                has_hid: false,
+                hid_path: None,
+                usb_bus: bus,
+                usb_addr: addr,
+                win_node: node,
+                serial: None,
+                dev,
+            });
         }
-        let (bus, addr, node) = dev.as_ref().map(bus_addr).unwrap_or((None, None, None));
-        entries.push(KeyEntry {
-            id: id_for(dev.as_ref(), &format!("reader:{name}")),
-            label: name.clone(),
-            transport: if contactless { "nfc".into() } else { "usb".into() },
-            reader: Some(name.clone()),
-            readers: vec![name.clone()],
-            has_hid: false,
-            hid_path: None,
-            usb_bus: bus,
-            usb_addr: addr,
-            win_node: node,
-            serial: None,
-            dev,
-        });
     }
 
     // --- HID side: attach each FIDO-HID device to its CCID entry, else add it ---
@@ -255,6 +256,40 @@ pub fn enumerate_keys() -> Vec<KeyEntry> {
                 serial: hid_serial,
                 dev,
             });
+        }
+    }
+
+    // Fold stray FIDO-HID-only entries into CCID entries on platforms that give no
+    // reliable USB topology to pair a key's two interfaces: macOS never exposes it,
+    // and some Linux CCID drivers don't report CHANNEL_ID. There `same_usb_device`
+    // can't merge a key's reader with its FIDO-HID above, so each key would appear
+    // twice (e.g. "…CCID" AND "YubiKey OTP+FIDO+CCID"). The app selects and
+    // operates a key by its CCID reader, so fold each HID-only entry into a CCID
+    // entry (tagging it has_hid) and keep any surplus — a genuine pure-HID key with
+    // no reader. Windows has a reliable device tree and already merges correctly,
+    // so it is left untouched.
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut free_ccid: Vec<usize> = (0..entries.len())
+            .filter(|&i| entries[i].reader.is_some() && !entries[i].has_hid)
+            .collect();
+        let hid_only: Vec<usize> = (0..entries.len())
+            .filter(|&i| entries[i].reader.is_none() && entries[i].has_hid)
+            .collect();
+        let mut remove: Vec<usize> = Vec::new();
+        for hi in hid_only {
+            if let Some(ci) = free_ccid.pop() {
+                let hp = entries[hi].hid_path.clone();
+                entries[ci].has_hid = true;
+                if entries[ci].hid_path.is_none() {
+                    entries[ci].hid_path = hp;
+                }
+                remove.push(hi);
+            }
+        }
+        remove.sort_unstable();
+        for &i in remove.iter().rev() {
+            entries.remove(i);
         }
     }
 
