@@ -685,14 +685,29 @@ function renderIdent() {
   // (so it never flashes "no key detected") and picks the correct illustration
   // for a known Token2 model even before the applet re-probe finishes.
   const selId = (_selectedReader && _keyIdent[_selectedReader]) || null;
+  // The pinned physical key. A reader-less pinned key (HID-only, multi-key) has no
+  // PC/SC identity of its own, so its name comes from the key's own label, never
+  // from the Token2-derived _keyName (which would be a different key's name).
+  const _pl = Array.isArray(_keyList) ? _keyList : [];
+  const pent = (_selectedKey && _pl.find((k) => k.id === _selectedKey)) || null;
+  const pinnedHidOnly = !!(pent && !pent.reader && _pl.length >= 2);
   const detected = !!selId || (capsProbed && (caps.piv || caps.fido || caps.token2_otp || caps.oath || !!info || !!fidoInfo || !!t2Info || !!oathInfo));
   if (!detected) { sec.hidden = true; return; }
   sec.hidden = false;
 
+  // Reset the identity cache when the PINNED KEY changes — a key with no serial
+  // (e.g. a YubiKey) must not inherit the previous key's cached model/serial/image.
+  const keyTag = pent ? pent.id : (_selectedReader || "");
+  if (keyTag && keyTag !== _identKeyTag) {
+    _identCache = { usbName: "", modelName: "", revision: "", serial: "", appsStr: "" }; _noteCache = {};
+    const _nr0 = $("#di-note-row"); if (_nr0) _nr0.hidden = true;
+    _identKeyTag = keyTag;
+  }
+
   // fresh reads from whatever applet is connected
   let usbNameFresh = "";
   if (fidoInfo) { const d = fidoDevices.find((x) => x.path === fidoInfo.path); usbNameFresh = (d && (d.product || d.manufacturer)) || ""; }
-  usbNameFresh = usbNameFresh || _keyName || "";
+  usbNameFresh = usbNameFresh || (pinnedHidOnly ? (pent.label || "") : (_keyName || ""));
   const modelFresh = (selId && selId.model) || (info && info.model && info.model.model) || caps.model || "";
   const revFresh   = (selId && selId.revision) || caps.revision || (info && info.model && info.model.revision) || (t2Info && t2Info.model && t2Info.model.revision) || "";
   const serialFresh= (selId && selId.serial) || caps.serial || (info && (info.serial_full || info.serial)) || (t2Info && t2Info.serial) || "";
@@ -1882,7 +1897,37 @@ async function refreshCaps() {
   // No session: safe to probe. Cache by reader signature so we don't re-probe the
   // same key every second.
   const sig = (_selectedReader || "") + "|" + (($("#oath-reader") && $("#oath-reader").value) || "");
+  const _kl = Array.isArray(_keyList) ? _keyList : [];
+  const ent = (_selectedKey && _kl.find((k) => k.id === _selectedKey))
+           || (_kl.length === 1 ? _kl[0] : null);
   try {
+    // A pinned key with NO CCID reader must not be probed through the PC/SC readers:
+    // key_capabilities scans whatever reader happens to be present (a DIFFERENT
+    // physical key), so the panel would otherwise show that other key's PIV/OTP and
+    // identity. Build a reader-less key's caps from its HID side only, and read a
+    // Token2 identity over CTAPHID matched to THIS exact device (by hid path), so a
+    // non-Token2 HID key such as a YubiKey stays FIDO-only and generic.
+    if (ent && !ent.reader && _kl.length >= 2) {
+      caps = { piv: false, oath: false, token2_otp: false, fido: true, openpgp: false, revision: "", model: "", serial: ent.serial || "" };
+      try {
+        const hd = await invoke("otp_hid_detect");
+        const mine = Array.isArray(hd) ? hd.find((d) => d && ent.hid_path && d.path === ent.hid_path) : null;
+        if (mine) {
+          // Token2 HID key: OATH tunnels over CTAPHID (no CCID reader), so mark OATH
+          // — NOT token2_otp, which gates CCID-only Device Settings — and show its
+          // model/serial (derived from the serial) so the right picture is drawn.
+          caps.oath = true;
+          if (mine.serial) caps.serial = mine.serial;
+          if (mine.model) caps.model = mine.model;
+          if (mine.revision) caps.revision = mine.revision;
+        }
+      } catch (_) {}
+      capsProbed = true; _capsForKey = sig;
+      plog(`refreshCaps HID-only pin -> fido=1 token2=${caps.token2_otp} model=${caps.model || "-"} serial=${caps.serial || "-"}`);
+      applyCaps();
+      if (page === "home") renderHomeInfo();
+      return;
+    }
     // Probe only the selected reader ONLY in the genuine multi-key state where that
     // reader is actually present now. In any transitional state — a reset's
     // unplug/replug, a key just removed, single-key — fall back to the full scan,
@@ -1898,9 +1943,6 @@ async function refreshCaps() {
     }
     // A key whose FIDO is HID-only (no CCID FIDO applet) still exposes FIDO2 —
     // enumerate_keys paired the HID to this reader, so honour that flag.
-    const _kl = Array.isArray(_keyList) ? _keyList : [];
-    const ent = (_selectedKey && _kl.find((k) => k.id === _selectedKey))
-             || (_kl.length === 1 ? _kl[0] : null);
 caps = { piv: probed.piv, oath: probed.oath, token2_otp: probed.token2_otp, fido: probed.fido || !!(ent && ent.has_hid), openpgp: probed.openpgp, revision: probed.revision || "", model: probed.model || "", serial: probed.serial || "" };
     // cache the selected key's identity so its device-list row shows model/serial
     if (useScoped && (probed.serial || probed.model)) _keyIdent[_selectedReader] = { reader: _selectedReader, serial: probed.serial || "", model: probed.model || "", revision: probed.revision || "" };
@@ -1911,7 +1953,7 @@ caps = { piv: probed.piv, oath: probed.oath, token2_otp: probed.token2_otp, fido
       if (_otpHidCache === undefined) {
         try { const hd = await invoke("otp_hid_detect"); _otpHidCache = (hd && hd.length) ? hd[0] : null; } catch (_) { _otpHidCache = null; }
       }
-      if (_otpHidCache) { caps.oath = true; if (!caps.serial && _otpHidCache.serial) caps.serial = _otpHidCache.serial; }
+      if (_otpHidCache) { caps.oath = true; if (!caps.serial && _otpHidCache.serial) caps.serial = _otpHidCache.serial; if (!caps.model && _otpHidCache.model) caps.model = _otpHidCache.model; if (!caps.revision && _otpHidCache.revision) caps.revision = _otpHidCache.revision; }
     }
     capsProbed = true;
     _capsForKey = sig;
@@ -2221,6 +2263,7 @@ const _renderFidoInfo = renderFidoInfo;
 renderFidoInfo = function () { _renderFidoInfo(); loadFidoNote().catch(()=>{}); if (page === "fido-settings") renderFidoSettings(); };
 let _keyName = "";
 let _identCache = { usbName:"", modelName:"", revision:"", serial:"", appsStr:"" };
+let _identKeyTag = ""; // which physical key _identCache belongs to; reset on a key switch
 function prettyKeyName(n) {
   if (!n) return "";
   // trim the trailing PC/SC reader index and clean up
@@ -2808,8 +2851,8 @@ function renderHome() {
   }
   const detected = capsProbed && (caps.piv || caps.fido || caps.token2_otp || caps.oath);
   const connected = detected; // cards are shown from detected capabilities
-  const serial = (selId && selId.serial) || (t2Info && t2Info.serial) || (info && info.serial_full) || "";
-  const modelName = (selId && selId.model) || (t2Info && t2Info.model && t2Info.model.model) || (info && info.model && info.model.model) || "";
+  const serial = (selId && selId.serial) || (t2Info && t2Info.serial) || (info && info.serial_full) || caps.serial || "";
+  const modelName = (selId && selId.model) || (t2Info && t2Info.model && t2Info.model.model) || (info && info.model && info.model.model) || caps.model || "";
   const revision = (selId && selId.revision) || caps.revision || "";
   $("#home-title").textContent = detected ? (modelName ? `Token2 ${modelName}` : "Security key detected") : "No key detected";
   if (detected) {

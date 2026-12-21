@@ -682,14 +682,20 @@ pub fn piv_supports_key_delete(state: State<AppState>) -> R<bool> {
 /// tunnel (PIN+ Release2, no CCID). Returns [{path, product, serial}] for keys
 /// that answered the OTP tunnel probe. Empty when none / not applicable.
 #[derive(serde::Serialize)]
-pub struct OtpHidDevice { pub path: String, pub product: String, pub serial: String }
+pub struct OtpHidDevice { pub path: String, pub product: String, pub serial: String, pub model: String, pub revision: String }
 
 #[tauri::command]
 pub fn otp_hid_detect() -> R<Vec<OtpHidDevice>> {
     let mut out = Vec::new();
     for (path, product) in crate::t2otp_hid::list_otp_hid_devices() {
         if let Some(serial) = crate::t2otp_hid::probe_otp_hid(&path) {
-            out.push(OtpHidDevice { path, product, serial });
+            // Derive the Token2 model/revision from the serial so a HID-only key
+            // (no CCID reader to read the model from, e.g. on a box where PC/SC is
+            // unavailable) still shows its real model name and the right picture.
+            let (model, revision) = crate::t2model::from_serial(&serial)
+                .map(|m| (m.model, m.revision))
+                .unwrap_or_default();
+            out.push(OtpHidDevice { path, product, serial, model, revision });
         }
     }
     Ok(out)
