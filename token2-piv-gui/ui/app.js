@@ -778,28 +778,68 @@ function setMode(m) {
 }
 $$(".modes .mode").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
+// Which fido_list_devices path the sidebar-pinned key maps to. Only relevant in
+// the multi-key state; a HID-only pinned key matches by device path (keyroost-hid
+// and libfido2 report the same node on Linux and Windows). CCID keys return null
+// here and reach FIDO through the reader-based CCID tunnel instead.
+function fidoPathForSelectedKey() {
+  const list = Array.isArray(_keyList) ? _keyList : [];
+  if (list.length < 2 || !_selectedKey) return null;
+  const k = list.find((x) => x.id === _selectedKey);
+  if (!k) return null;
+  // Best: exact device-path match (Linux and Windows report the same node string
+  // on both enumerators, so a pinned HID-only key matches directly).
+  if (_selectedHid && fidoDevices.some((d) => d.path === _selectedHid)) return _selectedHid;
+  // macOS: libfido2 may format the HID path differently from keyroost's DevSrvsID,
+  // so fall back by Token2-ness. A HID-only pinned key (no CCID reader) is the
+  // non-Token2 FIDO device; a pinned key WITH a Token2 reader is the Token2 device.
+  // Only when that is unambiguous (one such device present).
+  if (!k.reader) {
+    const nonT2 = fidoDevices.filter((d) => !isToken2(d));
+    if (nonT2.length === 1) return nonT2[0].path;
+  } else {
+    const t2 = fidoDevices.filter((d) => isToken2(d));
+    if (t2.length === 1) return t2[0].path;
+  }
+  return null;
+}
 async function loadFidoDevices() {
   const sel = $("#fido-device");
   sel.innerHTML = "";
   try {
     let all = await invoke("fido_list_devices");
-    // Deduplicate a Token2 key that enumerates as BOTH hid and ccid: keep the ccid
-    // entry (works non-admin, tunnels FIDO). Key by vendor+product id.
-    const seen = new Map();
+    // Collapse the hid+ccid pair of ONE physical Token2 key (prefer the ccid face:
+    // it works non-admin and tunnels FIDO). But NEVER merge two different physical
+    // keys: when a vendor:product shows more than a single hid/ccid pair (e.g. two
+    // identical keys plugged at once), keep every entry so each stays selectable.
+    const groups = new Map();
     for (const d of all) {
-      const k = `${d.vendor_id}:${d.product_id}`;
-      const prev = seen.get(k);
-      if (!prev) { seen.set(k, d); }
-      else if (prev.transport === "hid" && d.transport === "ccid") { seen.set(k, d); } // prefer ccid
+      const g = `${d.vendor_id}:${d.product_id}`;
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(d);
     }
-    fidoDevices = [...seen.values()];
+    fidoDevices = [];
+    for (const arr of groups.values()) {
+      const hid = arr.filter((d) => d.transport !== "ccid");
+      const ccid = arr.filter((d) => d.transport === "ccid");
+      if (arr.length === 2 && hid.length === 1 && ccid.length === 1) fidoDevices.push(ccid[0]);
+      else for (const d of arr) fidoDevices.push(d);
+    }
     for (const d of fidoDevices) {
       const o = document.createElement("option");
       o.value = d.path;
       o.textContent = `${d.product || d.manufacturer || T("FIDO2 device")} — ${T(d.transport === "ccid" ? "smart card (USB/NFC)" : "USB HID")}`;
-      o.selected = isToken2(d) || (d.transport === "ccid" && !fidoDevices.some((x) => isToken2(x)));
       sel.append(o);
     }
+    // Default selection: honour the sidebar key pin when one is set (HID-only keys
+    // match the fido device by path — identical on both enumerators on Linux and
+    // Windows), else the old heuristic (a Token2 key, else a CCID device).
+    const want = fidoPathForSelectedKey();
+    let chosen = (want && fidoDevices.find((d) => d.path === want))
+              || fidoDevices.find((d) => isToken2(d))
+              || fidoDevices.find((d) => d.transport === "ccid")
+              || fidoDevices[0];
+    if (chosen) sel.value = chosen.path;
     $("#fido-connect-msg").textContent = fidoDevices.length ? "" : "No FIDO2 devices found. Plug in a key or place it on the reader, then rescan.";
   } catch (e) {
     $("#fido-connect-msg").textContent = String(e);
@@ -1858,7 +1898,9 @@ async function refreshCaps() {
     }
     // A key whose FIDO is HID-only (no CCID FIDO applet) still exposes FIDO2 —
     // enumerate_keys paired the HID to this reader, so honour that flag.
-    const ent = useScoped ? _keyList.find((k) => k.reader === _selectedReader) : null;
+    const _kl = Array.isArray(_keyList) ? _keyList : [];
+    const ent = (_selectedKey && _kl.find((k) => k.id === _selectedKey))
+             || (_kl.length === 1 ? _kl[0] : null);
 caps = { piv: probed.piv, oath: probed.oath, token2_otp: probed.token2_otp, fido: probed.fido || !!(ent && ent.has_hid), openpgp: probed.openpgp, revision: probed.revision || "", model: probed.model || "", serial: probed.serial || "" };
     // cache the selected key's identity so its device-list row shows model/serial
     if (useScoped && (probed.serial || probed.model)) _keyIdent[_selectedReader] = { reader: _selectedReader, serial: probed.serial || "", model: probed.model || "", revision: probed.revision || "" };
@@ -1938,7 +1980,7 @@ async function menuAction(mi) {
     case "reconnect": await reconnectAll(); break;
     case "disconnect": await disconnectAllApplets(); await teardown("Disconnected"); toast("Key disconnected"); break;
     case "diag": try { const d = await invoke("capabilities_debug"); let ohd = ""; try { ohd = await invoke("otp_hid_debug"); } catch (_) {} const otpcfg = t2Info && t2Info.config ? `\n=== OTP config (Token2 applet) ===\nraw: ${t2Info.config.raw}\nfido_version: ${t2Info.config.fido_version}\nhotp_supported: ${t2Info.config.hotp_supported}  totp_supported: ${t2Info.config.totp_supported}\nbutton_hotp_configured: ${t2Info.config.button_hotp_configured}\nbutton_hotp_unsupported: ${t2Info.config.button_hotp_unsupported}  (byte9 bit6 -> hides the Button-HOTP panel)\nhotp_numpad: ${t2Info.config.hotp_numpad}  hotp_long_press: ${t2Info.config.hotp_long_press}  ccid: ${t2Info.config.ccid}  nfc: ${t2Info.config.nfc}\n` : "\n(no Token2 OTP applet connected — open the OTP page first)\n";
-    const ui = `\n=== UI state ===\ncapsProbed: ${capsProbed}\ncaps: ${JSON.stringify(caps)}\nfidoDevices(${fidoDevices.length}): ${JSON.stringify(fidoDevices.map(d=>({p:d.product,t:d.transport})))}\nconnected: piv=${!!info} fido=${!!fidoInfo} otp=${!!t2Info} oath=${!!oathInfo}\nelevated(ui): ${isElevated}\nDevice Settings should show: ${(caps.token2_otp && (function(r){const m=/^R(\\d)(?:\\.(\\d))?/.exec(r||"");return m?parseInt(m[1])*10+(m[2]?parseInt(m[2]):0):0;})(caps.revision) >= 34) ? "Applets (R3.4+)" : (caps.token2_otp && (function(r){const m=/^R(\\d)(?:\\.(\\d))?/.exec(r||"");return m?parseInt(m[1])*10+(m[2]?parseInt(m[2]):0):0;})(caps.revision) > 0) ? "USB interfaces" : "hidden"}`; let mk=""; try { const ks = await invoke("enumerate_keys"); mk = `\n=== Physical keys (enumerate_keys) ===\ncount: ${ks.length}\n` + ks.map((k,i)=>`[${i}] id=${k.id} transport=${k.transport} reader=${k.reader||"-"} readers=${JSON.stringify(k.readers)} has_hid=${k.has_hid} hid=${k.hid_path||"-"} serial=${k.serial||"-"} bus=${k.usb_bus} addr=${k.usb_addr} win=${k.win_node||"-"}`).join("\n"); } catch(e){ mk = `\n=== Physical keys (enumerate_keys) ===\nERROR (command missing or threw): ${e}`; } { const swEl=document.getElementById("key-list"); mk += `\n\n=== Switcher UI ===\nkey-list element present: ${!!swEl}\nlist visible: ${swEl?!swEl.hidden:false}\n_keyList length: ${(typeof _keyList!=="undefined"&&_keyList?_keyList.length:"undefined")}\n_selectedReader: ${(typeof _selectedReader!=="undefined"&&_selectedReader)||"(auto)"}\n_keyIdent: ${(typeof _keyIdent!=="undefined")?JSON.stringify(_keyIdent):"undefined"}`; } showText("Capability diagnostics", d + ui + mk + "\n\n=== probe log ===\n" + _probeLog.join("\n") + otpcfg + "\n=== OTP-HID probe ===\n" + ohd, "capabilities.txt"); } catch (err) { toast(String(err), true); } break;
+    const ui = `\n=== UI state ===\ncapsProbed: ${capsProbed}\ncaps: ${JSON.stringify(caps)}\nfidoDevices(${fidoDevices.length}): ${JSON.stringify(fidoDevices.map(d=>({p:d.product,t:d.transport})))}\nconnected: piv=${!!info} fido=${!!fidoInfo} otp=${!!t2Info} oath=${!!oathInfo}\nelevated(ui): ${isElevated}\nDevice Settings should show: ${(caps.token2_otp && (function(r){const m=/^R(\\d)(?:\\.(\\d))?/.exec(r||"");return m?parseInt(m[1])*10+(m[2]?parseInt(m[2]):0):0;})(caps.revision) >= 34) ? "Applets (R3.4+)" : (caps.token2_otp && (function(r){const m=/^R(\\d)(?:\\.(\\d))?/.exec(r||"");return m?parseInt(m[1])*10+(m[2]?parseInt(m[2]):0):0;})(caps.revision) > 0) ? "USB interfaces" : "hidden"}`; let mk=""; try { const ks = await invoke("enumerate_keys"); mk = `\n=== Physical keys (enumerate_keys) ===\ncount: ${ks.length}\n` + ks.map((k,i)=>`[${i}] id=${k.id} transport=${k.transport} reader=${k.reader||"-"} readers=${JSON.stringify(k.readers)} has_hid=${k.has_hid} hid=${k.hid_path||"-"} serial=${k.serial||"-"} bus=${k.usb_bus} addr=${k.usb_addr} win=${k.win_node||"-"}`).join("\n"); } catch(e){ mk = `\n=== Physical keys (enumerate_keys) ===\nERROR (command missing or threw): ${e}`; } { const swEl=document.getElementById("key-list"); mk += `\n\n=== Switcher UI ===\nkey-list element present: ${!!swEl}\nlist visible: ${swEl?!swEl.hidden:false}\n_keyList length: ${(typeof _keyList!=="undefined"&&_keyList?_keyList.length:"undefined")}\n_selectedKey: ${(typeof _selectedKey!=="undefined"&&_selectedKey)||"(auto)"}\n_selectedReader: ${(typeof _selectedReader!=="undefined"&&_selectedReader)||"(auto)"}\n_selectedHid: ${(typeof _selectedHid!=="undefined"&&_selectedHid)||"-"}\n_keyIdent: ${(typeof _keyIdent!=="undefined")?JSON.stringify(_keyIdent):"undefined"}`; try { const rows=[...(swEl?swEl.querySelectorAll(".kl-row"):[])]; mk += `\nrendered rows: ${rows.length}\n` + rows.map((r,i)=>`  [${i}] value=${r.dataset.reader} active=${r.classList.contains("active")} title="${(r.querySelector(".kl-title")||{}).textContent||""}"`).join("\n"); } catch(_){} } showText("Capability diagnostics", d + ui + mk + "\n\n=== probe log ===\n" + _probeLog.join("\n") + otpcfg + "\n=== OTP-HID probe ===\n" + ohd, "capabilities.txt"); } catch (err) { toast(String(err), true); } break;
     case "exit": { if (info) await disconnect().catch(() => {}); if (fidoInfo) await fidoDisconnect().catch(() => {}); if (oathInfo || t2Info) await oathDisconnect().catch(() => {}); await invoke("exit_app"); break; }
     // OTP
     case "otp-accounts": if (await need("oath")) { showPage("oath"); if (t2Info) { const locked = t2Info.pin.set && !t2Info.pin.verified; $("#oath-unlock").hidden = !locked; $("#oath-accounts").hidden = locked; if (!locked) await loadT2(); } else if (oathInfo) { $("#oath-unlock").hidden = oathInfo.unlocked; $("#oath-accounts").hidden = !oathInfo.unlocked; if (oathInfo.unlocked) await loadOath(); } } break;
@@ -2233,7 +2275,8 @@ function keyRowSub(k) {
   return bits.join(" · ");
 }
 function keyRowValue(k, i) {
-  return (k && k.reader) || ("__hid__" + ((k && k.hid_path) || i));
+  // Pin by the stable physical-key id so HID-only keys (no reader) are selectable too.
+  return (k && k.id) || (k && k.reader) || ("__hid__" + ((k && k.hid_path) || i));
 }
 
 function renderDeviceList() {
@@ -2241,26 +2284,33 @@ function renderDeviceList() {
   if (!box) return;
   const list = Array.isArray(_keyList) ? _keyList : [];
   if (list.length < 2) {
-    // single / zero key: pure auto-detect, no list.
-    if (_selectedReader && !list.some((k) => k.reader === _selectedReader)) _selectedReader = null;
+    // single / zero key: pure auto-detect, no pin, no list.
+    _selectedKey = null; _selectedReader = null; _selectedHid = null;
     box.hidden = true;
     box.innerHTML = "";
     return;
   }
-  // multi-key: make sure the pin is valid; default to the auto choice
-  // (the first entry that has a CCID reader).
-  if (!_selectedReader || !list.some((k) => k.reader === _selectedReader)) {
-    const first = list.find((k) => k.reader);
-    _selectedReader = first ? first.reader : null;
+  // multi-key: make sure the pin still points at a present key; default to the
+  // first entry that has a CCID reader, else the first entry (HID-only key).
+  if (!_selectedKey || !list.some((k) => k.id === _selectedKey)) {
+    _pinTo(list.find((k) => k.reader) || list[0] || null);
+  } else {
+    _pinTo(list.find((k) => k.id === _selectedKey));
   }
   box.innerHTML = "";
   const head = document.createElement("div");
   head.className = "kl-head";
   head.textContent = T("Keys");
   box.append(head);
+  // When two keys would show the same title (identical model, or no model/serial),
+  // suffix a number so the rows are tellable apart and the pick is unambiguous.
+  const titles = list.map((k, i) => keyRowTitle(k, i));
+  const dupTitle = {};
+  titles.forEach((t) => { dupTitle[t] = (dupTitle[t] || 0) + 1; });
+  const titleSeen = {};
   list.forEach((k, i) => {
     const val = keyRowValue(k, i);
-    const selected = (k.reader && k.reader === _selectedReader);
+    const selected = (k.id && k.id === _selectedKey) || (k.reader && k.reader === _selectedReader);
     const row = document.createElement("button");
     row.type = "button";
     row.className = "kl-row" + (selected ? " active" : "");
@@ -2270,9 +2320,17 @@ function renderDeviceList() {
     row.innerHTML =
       `<span class="kl-dot"></span>` +
       `<span class="kl-text"><span class="kl-title"></span><span class="kl-sub"></span></span>`;
-    row.querySelector(".kl-title").textContent = keyRowTitle(k, i);
-    row.querySelector(".kl-sub").textContent = keyRowSub(k);
-    row.title = (k.reader || k.label || "");
+    let title = titles[i];
+    if (dupTitle[title] > 1) { titleSeen[title] = (titleSeen[title] || 0) + 1; title = `${title} #${titleSeen[title]}`; }
+    row.querySelector(".kl-title").textContent = title;
+    let sub = keyRowSub(k);
+    // last-resort distinguisher when there is no serial: the hidraw node / reader tail
+    if (!((k && k.serial) || (k.reader && _keyIdent[k.reader] && _keyIdent[k.reader].serial))) {
+      const hint = (k.hid_path && String(k.hid_path).split(/[\\/]/).pop()) || "";
+      if (hint) sub += " · " + hint;
+    }
+    row.querySelector(".kl-sub").textContent = sub;
+    row.title = (k.reader || k.hid_path || k.label || "");
     row.addEventListener("click", () => selectKey(val));
     box.append(row);
   });
@@ -2311,10 +2369,14 @@ async function refreshKeyList() {
 // Pin the app to the key the user picked, then rebind the session WITHOUT
 // flashing the "no key" state: the identity header keeps showing the target
 // key (from the cache) while the applet session tears down and re-probes.
-async function selectKey(reader) {
-  const r = reader && !String(reader).startsWith("__hid__") ? reader : null;
-  if (r === _selectedReader) return;
-  _selectedReader = r;
+async function selectKey(val) {
+  const list = Array.isArray(_keyList) ? _keyList : [];
+  // val is a KeyEntry.id; tolerate legacy reader / "__hid__<path>" values too.
+  const k = list.find((x) => x.id === val)
+         || list.find((x) => x.reader && x.reader === val)
+         || (String(val).startsWith("__hid__") ? list.find((x) => ("__hid__" + (x.hid_path || "")) === val) : null);
+  if (!k || k.id === _selectedKey) return;
+  _pinTo(k);
   _switching = true;
   renderDeviceList();   // move the highlight at once
   renderIdent();        // paint the new key's model/serial/image from cache
@@ -2356,6 +2418,22 @@ let _autoConnect = true;  // may be turned off if the user explicitly disconnect
 // name only while two or more keys are present and the user picked one.
 let _keyList = [];
 let _selectedReader = null;
+// The pinned PHYSICAL key (enumerate_keys id). This is the real pin; _selectedReader
+// and _selectedHid are derived from it. A key may have a CCID reader, a HID FIDO
+// node, or both — pinning by physical key lets a HID-only key (FIDO-only key, or
+// any key on a box where PC/SC is unavailable) be selected too, not just CCID keys.
+let _selectedKey = null;
+let _selectedHid = null;   // the pinned key's HID device path (/dev/hidrawN, \\?\hid#...), for FIDO HID routing
+// Derive the reader/HID pins from a chosen enumerate_keys entry (null = auto-detect).
+function _pinTo(k) {
+  _selectedKey = (k && k.id) || null;
+  _selectedReader = (k && k.reader) || null;
+  _selectedHid = (k && k.hid_path) || null;
+}
+function selectedKeyEntry() {
+  const list = Array.isArray(_keyList) ? _keyList : [];
+  return (_selectedKey && list.find((k) => k.id === _selectedKey)) || null;
+}
 // Per-key identity (Token2 model + serial), read on demand and cached by reader
 // name so we never re-read a key we already know. { reader: {model,serial,revision} }
 let _keyIdent = {};
@@ -2441,13 +2519,26 @@ async function connectFido(p) {
     try { fidoInfo = await busy(() => invoke("fido_connect_ccid", { slot: idx })); return !!fidoInfo; } catch (e) { ccidErr = String(e); return false; }
   };
 
-  if (isElevated) {
+  // HID CTAP is openable without elevation on Linux/macOS; only Windows gates it
+  // behind admin. And a key with no CCID face (a FIDO-only key, or any key on a
+  // box where PC/SC is unavailable) can ONLY be reached over HID — so attempt HID
+  // for it regardless of OS.
+  const selK = selectedKeyEntry();
+  const pinnedHidOnly = !!(selK && !selK.reader && selK.hid_path);
+  const hidOpenable = isElevated || envOs !== "windows";
+  if (hidOpenable || pinnedHidOnly) {
     if (await tryHid()) return;
     if (await tryCcid()) return;
-    _fidoMsgShown = true; toast("Could not connect the FIDO applet. Try reinserting the key.", true);
+    _fidoMsgShown = true;
+    if (!hidOpenable && pinnedHidOnly) {
+      toast("This FIDO key is USB-HID only. On Windows it can be managed only as administrator — right-click the app and choose \"Run as administrator\".", true);
+    } else {
+      toast(ccidErr ? ("FIDO over the card failed: " + ccidErr + " — try reinserting the key.")
+                    : "Could not connect the FIDO applet. Try reinserting the key.", true);
+    }
     return;
   }
-  // non-elevated: the CCID tunnel rides the OTP applet, which every Token2 FIDO
+  // Windows, non-elevated: HID is blocked, so the CCID tunnel rides the OTP applet, which every Token2 FIDO
   // key exposes — so always attempt it on a Token2 reader regardless of the
   // capability probe (which can miss the OTP applet on a busy card).
   if (p.token2_reader || p.readers.length) {

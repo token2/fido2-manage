@@ -572,6 +572,10 @@ h3 .ico, .lede .ico { width: 18px; height: 18px; flex-basis: 18px; }
   font:inherit; transition:border-color .12s, background .12s;
 }
 #key-list .kl-row:hover{ border-color:var(--brand,#e6007e); }
+/* The key switcher is navigation, not a device-op control: keep its rows clickable
+   even while the app is busy (the global `.busy button` rule disables every other
+   button during a probe/operation, which with 2+ keys is most of the time). */
+.busy #key-list .kl-row{ pointer-events:auto; opacity:1; }
 #key-list .kl-row.active{
   border-color:var(--brand,#e6007e);
   background:color-mix(in srgb, var(--brand,#e6007e) 10%, transparent);
