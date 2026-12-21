@@ -1496,18 +1496,24 @@ pub fn presence() -> Presence {
     // FIDO presence: a Token2 reader implies CCID FIDO capability (the FIDO
     // applet is tunnelled through the OTP applet). We do NOT run the libfido2
     // PC/SC manifest here — with the tunnel it selects the OTP applet on every
-    // reader each poll and would reset a live PIV/OTP session. Raw HID FIDO
-    // keys (non-Token2) are counted separately below.
-    if p.token2_reader.is_some() {
-        p.fido_devices = 1; // Token2 CCID FIDO present
-    } else {
-        // count HID FIDO devices so a non-Token2 key still shows as detected
-        // (management may need admin, but presence should not).
+    // reader each poll and would reset a live PIV/OTP session.
+    // Count HID FIDO devices via keyroost_hid (sysfs/hidapi) — this never touches
+    // PC/SC, so it is safe while a Token2 CCID session is live (unlike libfido2's
+    // manifest, which would select the OTP applet on every reader and reset it).
+    // Counting the HID side ALWAYS — not a hard-coded 1 when a Token2 reader is
+    // present — means plugging/unplugging an extra FIDO key (e.g. a YubiKey)
+    // changes fido_devices, so the poller sees the change and refreshes the key
+    // list. A Token2 key also contributes its CCID tunnel, so floor the count at 1
+    // whenever a Token2 reader is present (covers Windows, where Token2 keys expose
+    // no separate HID FIDO interface).
+    let hid_fido = keyroost_hid::enumerate()
+        .map(|v| v.into_iter().filter(keyroost_hid::HidDevice::is_fido).count())
+        .unwrap_or(0);
+    p.fido_devices = hid_fido.max(if p.token2_reader.is_some() { 1 } else { 0 });
+    if p.key_name.is_none() && p.token2_reader.is_none() && hid_fido > 0 {
+        // name a non-Token2 HID key for the header (safe: no Token2 CCID session).
         let hid: Vec<_> = fido_list_devices().map(|v| v.into_iter().filter(|d| d.transport == "hid").collect()).unwrap_or_default();
-        p.fido_devices = hid.len();
-        if p.key_name.is_none() {
-            p.key_name = hid.into_iter().next().map(|d| if d.product.is_empty() { "FIDO2 security key".into() } else { d.product });
-        }
+        p.key_name = hid.into_iter().next().map(|d| if d.product.is_empty() { "FIDO2 security key".into() } else { d.product });
     }
     if p.key_name.is_none() {
         p.key_name = p.token2_reader.clone().or_else(|| p.readers.first().cloned());
