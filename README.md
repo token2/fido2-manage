@@ -211,5 +211,9 @@ the tool on your system.
 Token2 Sàrl is a Swiss manufacturer of FIDO2 / FIDO U2F hardware tokens and
 programmable TOTP devices — https://www.token2.com
 
-Licensed under the **BSD 2-Clause** license. Bundled open-source components retain
+### Licensed under the **BSD 2-Clause** license. 
+This software is provided "as is", without warranty of any kind, express or implied. The authors and Token2 accept no responsibility or liability for any damage, data loss, device lockout or other consequences arising from its use. All releases before version 1.0 (e.g. 0.2.2, 0.2.4 and any other 0.x version) are pilot/experimental builds and should not be relied on in production. For Token2 products, the supported management tool remains the official (proprietary) Token2 Companion App; use this tool only where Token2 specifically directs you to, for example with Pico-based keys or IS2.0 firmware.
+
+
+Bundled open-source components retain
 their own licenses, listed in the application's **About** page.
