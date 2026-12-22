@@ -300,9 +300,14 @@ function buttonsFor(s) {
     if (s.meta.algorithm !== 0xe1) b.push(`<button data-act="selfsign">Self-sign</button>`);
     b.push(`<button data-act="attest">Attest</button>`);
   }
-  if (s.cert) {
-    b.push(`<button data-act="export">Export</button>`);
-    b.push(`<button data-act="delete" class="danger">Delete certificate</button>`);
+  if (s.cert) b.push(`<button data-act="export">Export</button>`);
+  // Offer delete for any non-empty slot, not only when a certificate is present:
+  // a slot with a private key but no certificate still needs a way to clear it.
+  if (s.cert || s.meta) {
+    const label = s.cert && !s.meta ? "Delete certificate"
+                : s.meta && !s.cert ? "Delete key"
+                : "Delete…";
+    b.push(`<button data-act="delete" class="danger">${label}</button>`);
   }
   return b.join("");
 }
@@ -336,6 +341,7 @@ function renderSlots() {
         ? `<div class="algo">${esc(algo)}</div><div class="policies">${s.meta ? esc(policies(s.meta)) : "certificate only"}</div>`
         : `<div class="algo empty">No key</div>`}
       ${certBlock(s.cert)}
+      ${s.cert && !s.meta ? `<div class="slot-warn">Certificate present, but no matching private key — this slot can't sign.</div>` : ""}
       <div class="buttons">${buttonsFor(s)}</div>`;
     prim.append(el);
   }
@@ -351,7 +357,7 @@ function renderSlots() {
     el.innerHTML = `
       <code>${s.id}</code>
       <span class="${algo ? "" : "empty"}">${algo || "empty"}</span>
-      <span class="hint">${s.cert ? esc(s.cert.subject.replace(/^CN=/, "")) + " · " + fmtDate(s.cert.not_after) : ""}</span>
+      <span class="hint">${s.cert ? esc(s.cert.subject.replace(/^CN=/, "")) + " · " + fmtDate(s.cert.not_after) + (s.meta ? "" : " · no private key") : ""}</span>
       <div class="buttons">${buttonsFor(s)}</div>`;
     ret.append(el);
   }
@@ -396,9 +402,14 @@ $("#board").addEventListener("click", async (e) => {
     case "delete": {
       openDialog("dlg-piv-delete");
       $("#del-slot-label").textContent = label;
-      $("#dlg-piv-delete form").cert.checked = true;
-      $("#dlg-piv-delete form").key.checked = false;
-      const keyRow = $("#del-key-row"); if (keyRow) keyRow.hidden = false; // Token2 vendor delete (PIN-only)
+      const f = $("#dlg-piv-delete form");
+      // Show only the options that apply to THIS slot's contents, so a key-only
+      // slot offers "key" and a cert-only slot offers "cert".
+      const certRow = $("#del-cert-row"); if (certRow) certRow.hidden = !s.cert;
+      const keyRow = $("#del-key-row"); if (keyRow) keyRow.hidden = !s.meta; // Token2 vendor delete (PIN-only)
+      f.cert.checked = !!s.cert;
+      // Default to deleting the key only when that is all the slot holds.
+      f.key.checked = !!(s.meta && !s.cert);
       break;
     }
   }

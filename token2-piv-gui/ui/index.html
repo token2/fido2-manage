@@ -422,7 +422,7 @@
 <dialog id="dlg-piv-delete">
   <form method="dialog" data-cmd="delete_slot">
     <h3>Delete from slot <span id="del-slot-label"></span></h3>
-    <label class="check"><input type="checkbox" name="cert" checked> Certificate</label>
+    <label class="check" id="del-cert-row"><input type="checkbox" name="cert" checked> Certificate</label>
     <label class="check" id="del-key-row" hidden><input type="checkbox" name="key"> Private key <span class="hint" style="display:inline">(irreversible; the slot can no longer sign)</span></label>
     <label>PIV PIN <input name="pin" type="password" required></label>
     <menu><button value="cancel" class="ghost" formnovalidate>Cancel</button><button value="ok" class="danger">Delete</button></menu>
