@@ -484,6 +484,7 @@ h3 .ico, .lede .ico { width: 18px; height: 18px; flex-basis: 18px; }
 .reset-steps li.done { color: var(--ink-soft); }
 .reset-steps li.done::before { border-color: var(--success); background: var(--success); }
 #reset-msg.bad { color: var(--danger); }
+.slot-warn { margin-top:6px; font-size:12px; color: var(--danger); background: var(--danger-tint); border-radius:6px; padding:5px 8px; }
 
 /* About page open-source credits */
 .about h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-soft); margin: 20px 0 8px; }
