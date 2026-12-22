@@ -245,18 +245,33 @@ function renderInfo() {
 function fillAlgorithms() {
   const sel = $("#gen-algorithm");
   sel.innerHTML = "";
-  const list = algos.length ? algos : [
+  const fallback = [
     { name: "RSA2048", label: "RSA 2048", can_sign: true }, { name: "RSA3072", label: "RSA 3072", can_sign: true },
     { name: "RSA4096", label: "RSA 4096", can_sign: true }, { name: "ECCP256", label: "ECC P-256 (secp256r1)", can_sign: true },
     { name: "ECCP384", label: "ECC P-384 (secp384r1)", can_sign: true }, { name: "ED25519", label: "Ed25519", can_sign: true },
     { name: "X25519", label: "X25519 (key agreement only)", can_sign: false },
   ];
+  // Preferred, consistent display order for the asymmetric key algorithms a PIV
+  // user slot can hold: RSA ascending, then the ECC curves. The applet-reported
+  // list can arrive in a different order (RSA descending) and can include codes
+  // that are not user-slot key types — e.g. 0x2E, the secure-channel/AES
+  // algorithm, which only applies to the management key — so normalize it here.
+  const ORDER = ["RSA1024", "RSA2048", "RSA3072", "RSA4096", "ECCP256", "ECCP384", "ED25519", "X25519"];
+  const norm = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const rank = (a) => { const i = ORDER.indexOf(norm(a.name)); return i < 0 ? ORDER.length : i; };
+  let list = (algos.length ? algos : fallback)
+    // keep known asymmetric key algorithms; drop raw unnamed codes like 0x2E
+    .filter((a) => ORDER.includes(norm(a.name)) || !/0x[0-9a-f]+/i.test(String(a.label)))
+    .slice()
+    .sort((a, b) => rank(a) - rank(b));
+  if (!list.length) list = fallback.slice(); // never leave the picker empty
   for (const a of list) {
     const o = document.createElement("option");
     o.value = a.name; o.textContent = a.label; o.dataset.canSign = a.can_sign ? "1" : "";
-    if (a.name === "RSA2048") o.selected = true;
+    if (norm(a.name) === "RSA2048") o.selected = true; // sensible default: fast + universally compatible
     sel.append(o);
   }
+  if (!sel.selectedOptions.length && sel.options.length) sel.options[0].selected = true;
 }
 
 // ---- slots -----------------------------------------------------------------
