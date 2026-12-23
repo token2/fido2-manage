@@ -3201,10 +3201,10 @@ int main(int argc, char *argv[]) {
       }
       case action_arg_deleteMINUS_key: {
         uint8_t slot = get_slot_hex(args_info.slot_arg);
-        t2piv_rc res = t2piv_move_key(state, slot & 0xFF, 0xFF);
+        t2piv_rc res = t2piv_delete_key(state, slot & 0xFF);
         if (res != T2PIV_OK) {
           if (res == T2PIV_NOT_SUPPORTED) {
-            fprintf(stderr, "Failed to delete key: this applet does not implement delete-key (INS 0xF6); "
+            fprintf(stderr, "Failed to delete key: the applet refused the key delete; "
                             "a slot's key can only be overwritten by generating or importing over it.\n");
           } else {
             fprintf(stderr, "Failed to delete key: %s\n", t2piv_strerror(res));

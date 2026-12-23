@@ -2981,10 +2981,10 @@ bool is_version_compatible(t2piv_state *state, uint8_t major, uint8_t minor, uin
 
 // if to_slot is set to 0xff, the key will be deleted
 t2piv_rc t2piv_move_key(t2piv_state *state, const unsigned char from_slot, const unsigned char to_slot) {
-  if(!is_version_compatible(state, 5, 7, 0)) {
-    DBG("Move key operation available with firmware version 5.7.0 or higher");
-    return T2PIV_NOT_SUPPORTED;
-  }
+  /* No local version gate here: Token2's PIV applet version (e.g. 5.112.0) does not
+   * map onto Yubico's 5.7.0 scheme, so the old is_version_compatible(5,7,0) check
+   * passed and the card then rejected the command anyway. Let the device decide --
+   * it returns 6D00 (-> T2PIV_NOT_SUPPORTED) when move-key is not implemented. */
   t2piv_rc res = T2PIV_OK;
   unsigned char data[256] = {0};
   unsigned long recv_len = sizeof(data);
@@ -3002,6 +3002,75 @@ t2piv_rc t2piv_move_key(t2piv_state *state, const unsigned char from_slot, const
     DBG("Key moved from slot %x to %x", from_slot, to_slot);
   }
 
+  return res;
+}
+
+/* Delete the private key in a slot using Token2's own vendor sequence (the one the
+ * Companion app uses, reproduced from a USBPcap): prepare (00 EE 01) -> clear the
+ * slot's certificate + three per-slot metadata objects (PUT DATA) -> 00 FE 00
+ * <slot>, which is the actual key delete. This applet does NOT implement the Yubico
+ * move-key instruction (0xF6), so delete must not be expressed as a move-to-0xFF.
+ * The caller must already have authenticated (management key) and verified the PIN. */
+t2piv_rc t2piv_delete_key(t2piv_state *state, const unsigned char slot) {
+  t2piv_rc res = T2PIV_OK;
+  unsigned char data[256];
+  unsigned long recv_len;
+  int sw = 0;
+  int ci, i;
+  unsigned char cert_obj[3];
+  unsigned char objs[4][3];
+
+  /* container index (creation order) */
+  if (slot == 0x9a) ci = 0;
+  else if (slot == 0x9c) ci = 1;
+  else if (slot == 0x9d) ci = 2;
+  else if (slot == 0x9e) ci = 3;
+  else if (slot >= 0x82 && slot <= 0x95) ci = 4 + (slot - 0x82);
+  else return T2PIV_ARGUMENT_ERROR;
+
+  /* certificate object id per slot */
+  cert_obj[0] = 0x5f; cert_obj[1] = 0xc1;
+  switch (slot) {
+    case 0x9a: cert_obj[2] = 0x05; break;
+    case 0x9c: cert_obj[2] = 0x0a; break;
+    case 0x9d: cert_obj[2] = 0x0b; break;
+    case 0x9e: cert_obj[2] = 0x01; break;
+    default:   cert_obj[2] = 0x05; break;
+  }
+
+  /* 1) prepare: 00 EE 01 00 (best-effort) */
+  {
+    unsigned char apdu[] = {0x00, 0xee, 0x01, 0x00};
+    recv_len = sizeof(data);
+    (void) _t2piv_transfer_data(state, apdu, NULL, 0, data, &recv_len, &sw);
+  }
+
+  /* 2) clear the cert object + three per-slot metadata objects via PUT DATA */
+  objs[0][0] = cert_obj[0]; objs[0][1] = cert_obj[1]; objs[0][2] = cert_obj[2];
+  objs[1][0] = 0x5f; objs[1][1] = 0xff; objs[1][2] = (unsigned char)(0x28 + ci);
+  objs[2][0] = 0x5f; objs[2][1] = 0xff; objs[2][2] = (unsigned char)(0x10 + ci);
+  objs[3][0] = 0x5f; objs[3][1] = 0xff; objs[3][2] = (unsigned char)(0x50 + ci);
+  for (i = 0; i < 4; i++) {
+    unsigned char apdu[] = {0x00, T2PIV_INS_PUT_DATA, 0x3f, 0xff};
+    unsigned char body[] = {0x5c, 0x03, objs[i][0], objs[i][1], objs[i][2], 0x53, 0x00};
+    recv_len = sizeof(data);
+    (void) _t2piv_transfer_data(state, apdu, body, sizeof(body), data, &recv_len, &sw);
+  }
+
+  /* 3) the actual key delete: 00 FE 00 <slot> (T2PIV_INS_IMPORT_KEY = 0xfe) */
+  {
+    unsigned char apdu[] = {0x00, T2PIV_INS_IMPORT_KEY, 0x00, slot};
+    recv_len = sizeof(data);
+    if ((res = _t2piv_transfer_data(state, apdu, NULL, 0, data, &recv_len, &sw)) != T2PIV_OK) {
+      return res;
+    }
+    res = t2piv_translate_sw_ex(__FUNCTION__, sw);
+    if (res != T2PIV_OK) {
+      DBG("Failed to delete key in slot %x (SW %04x)", slot, sw);
+    } else {
+      DBG("Deleted key in slot %x", slot);
+    }
+  }
   return res;
 }
 
