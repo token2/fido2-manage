@@ -144,6 +144,7 @@ extern "C"
 
   bool is_version_compatible(t2piv_state *state, uint8_t major, uint8_t minor, uint8_t patch);
   t2piv_rc t2piv_move_key(t2piv_state *state, const unsigned char from_slot, const unsigned char to_slot);
+  t2piv_rc t2piv_delete_key(t2piv_state *state, const unsigned char slot);
   t2piv_rc t2piv_global_reset(t2piv_state *state);
 
   /**
