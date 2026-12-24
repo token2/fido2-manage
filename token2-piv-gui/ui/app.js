@@ -1682,7 +1682,7 @@ $("#btn-t2-fp").addEventListener("click", async () => {
     return;
   }
   // Enabling needs an enrolled fingerprint on the FIDO applet ("binding"); check and enroll first if missing.
-  const r = await confirmDialog("Require fingerprint for OTP?", "Codes will be readable after a fingerprint touch instead of the PIN. The key must have at least one enrolled fingerprint; if it has none you will be guided to enroll one. Enter the OTP PIN to confirm.", { pin: true, okLabel: "Continue" });
+  const r = await confirmDialog("Require fingerprint for OTP?", "Codes will be readable after a fingerprint touch instead of the PIN. The key must have at least one enrolled fingerprint; if it has none you will be guided to enroll one.\n\nEnter your OTP PIN (the PIN that protects your OTP codes) to confirm.", { pin: true, okLabel: "Continue" });
   if (!r.ok) return;
   const otpPin = r.pin;
   // Capture the sensor capability from the OTP applet BEFORE switching: opening
@@ -1693,15 +1693,21 @@ $("#btn-t2-fp").addEventListener("click", async () => {
   // button), so only hard-stop when neither it nor the FIDO applet sees one.
   if (!fidoInfo.supports_bio && !hadSensor) return toast("This key has no fingerprint sensor", true);
   if (!fidoInfo.has_pin) return toast("Set a FIDO PIN first (FIDO → PIN), then enroll a fingerprint", true);
+  // The fingerprint lives in the key's FIDO2 applet, which has its OWN PIN —
+  // separate from the OTP PIN. Reuse it only if it was already entered this session;
+  // otherwise ask for it explicitly and clearly (rather than silently trying the
+  // OTP PIN, which could waste a FIDO PIN attempt if the two differ).
   let fpin = fidoPin || fidoBioPin;
   if (!fpin) {
-    const f = await confirmDialog("FIDO PIN", "Enter the FIDO PIN to check the enrolled fingerprints.", { pin: true, okLabel: "Continue" });
+    const f = await confirmDialog("FIDO2 PIN (not the OTP PIN)",
+      "The fingerprint is stored in the key's FIDO2 applet, which is unlocked by the FIDO2 PIN — a separate credential from the OTP PIN you just entered. It is often set to the same value, but it can differ.\n\nEnter the FIDO2 PIN to check the enrolled fingerprints.",
+      { pin: true, okLabel: "Continue" });
     if (!f.ok || !f.pin) return;
     fpin = f.pin;
   }
   let bio;
   try { bio = await busy(() => invoke("fido_list_bio", { pin: fpin })); fidoBioPin = fpin; }
-  catch (e) { return; }
+  catch (e) { return toast(String(e), true); }
   if (!bio.templates.length) {
     const e = await confirmDialog("No fingerprint enrolled", "Enroll a fingerprint now? It will be used to unlock OTP codes.", { okLabel: "Enroll" });
     if (!e.ok) return;
