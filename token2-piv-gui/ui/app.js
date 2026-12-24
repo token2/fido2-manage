@@ -1060,7 +1060,7 @@ async function fidoUnlock(useUv = false) {
   if (useUv && wantsPasskeys && fidoInfo.has_pin) {
     return toast("Managing passkeys needs the PIN on this key. Enter the PIN to list passkeys; the fingerprint is used when you sign in.", true);
   }
-  if (useUv) progress.show("Touch the fingerprint sensor…");
+  if (useUv) progress.show("Touch the fingerprint sensor…", true);
   try {
     await busy(async () => {
       fidoPin = pin;
@@ -1072,7 +1072,7 @@ async function fidoUnlock(useUv = false) {
 }
 // wrap fingerprint-authorised calls with a touch prompt
 async function uvCall(fn) {
-  if (fidoPin === "" && fidoInfo && fidoInfo.has_uv) progress.show("Touch the fingerprint sensor…");
+  if (fidoPin === "" && fidoInfo && fidoInfo.has_uv) progress.show("Touch the fingerprint sensor…", true);
   try { return await fn(); } finally { progress.hide(); }
 }
 async function loadPasskeys(pin = fidoPin) {
@@ -1670,6 +1670,10 @@ let renderT2Info = function () {
   $("#t-uvotp").textContent = p.supported ? (p.fingerprint_enabled ? "yes (fingerprint unlock enabled)" : "no") : $("#t-uvotp").textContent;
 }
 $("#btn-t2-fp").addEventListener("click", async () => {
+  // A previous attempt may have switched the card to FIDO (single-channel keys
+  // drop the OTP session), leaving t2Info null and this page stale. Re-open OTP.
+  if (!t2Info) await ensureConnected("oath");
+  if (!t2Info) return toast("OTP applet is not connected — reselect the key and try again.", true);
   const on = !t2Info.pin.fingerprint_enabled;
   if (!on) {
     const r = await confirmDialog("Stop requiring fingerprint for OTP?", "Enter the OTP PIN to confirm.", { pin: true, okLabel: "Disable" });
@@ -1681,8 +1685,13 @@ $("#btn-t2-fp").addEventListener("click", async () => {
   const r = await confirmDialog("Require fingerprint for OTP?", "Codes will be readable after a fingerprint touch instead of the PIN. The key must have at least one enrolled fingerprint; if it has none you will be guided to enroll one. Enter the OTP PIN to confirm.", { pin: true, okLabel: "Continue" });
   if (!r.ok) return;
   const otpPin = r.pin;
+  // Capture the sensor capability from the OTP applet BEFORE switching: opening
+  // FIDO drops the single-channel OTP session, so t2Info is gone afterwards.
+  const hadSensor = !!(t2Info && (t2Info.config.fingerprint || t2Info.config.mandatory_fingerprint_supported));
   if (!(await ensureConnected("fido"))) return toast("Could not open the FIDO applet to check fingerprints", true);
-  if (!fidoInfo.supports_bio) return toast("This key has no fingerprint sensor", true);
+  // The OTP applet already reports whether the key has a sensor (it gates this
+  // button), so only hard-stop when neither it nor the FIDO applet sees one.
+  if (!fidoInfo.supports_bio && !hadSensor) return toast("This key has no fingerprint sensor", true);
   if (!fidoInfo.has_pin) return toast("Set a FIDO PIN first (FIDO → PIN), then enroll a fingerprint", true);
   let fpin = fidoPin || fidoBioPin;
   if (!fpin) {
@@ -1701,11 +1710,13 @@ $("#btn-t2-fp").addEventListener("click", async () => {
     bio = await invoke("fido_list_bio", { pin: fpin }).catch(() => ({ templates: [] }));
     if (!bio.templates.length) return toast("No fingerprint was enrolled; fingerprint unlock not enabled", true);
   }
+  // Re-open the OTP applet (the FIDO switch dropped it) before setting the flag.
+  if (!(await ensureConnected("oath")) || !t2Info) return toast("Fingerprint ready, but the OTP applet could not be reopened — reselect the key and toggle again.", true);
   await busy(async () => { t2Info.pin = await invoke("t2otp_verify_pin", { pin: otpPin, fpEnable: true }); toast("Fingerprint required for OTP"); renderT2Info(); });
   showPage("otp-protection");
 });
 $("#btn-t2-unlock-fp").addEventListener("click", async () => {
-  progress.show("Touch the fingerprint sensor…");
+  progress.show("Touch the fingerprint sensor…", true);
   try {
     await busy(async () => {
       t2Info.pin = await invoke("t2otp_verify_fingerprint");
@@ -1734,8 +1745,14 @@ $("#btn-t2-pin-remove").addEventListener("click", async (e) => {
   await busy(async () => { t2Info.pin = await invoke("t2otp_change_pin", { current: cur, newPin: "" }); toast("OTP PIN removed"); renderT2Info(); });
 });
 $("#btn-t2-lock").addEventListener("click", async () => {
+  // A prior fingerprint-enable attempt may have switched the card to FIDO and
+  // dropped the OTP session (t2Info null), leaving this page stale. Re-open OTP.
+  if (!t2Info) await ensureConnected("oath");
+  if (!t2Info) return toast("OTP applet is not connected — reselect the key and try again.", true);
   await busy(async () => {
-    t2Info.pin = await invoke("t2otp_lock"); toast("Locked"); renderT2Info();
+    const r = await invoke("t2otp_lock");
+    if (t2Info) t2Info.pin = r;
+    toast("Locked"); renderT2Info();
     $("#oath-unlock").hidden = false; $("#oath-accounts").hidden = true; oathAccounts = [];
   });
 });
