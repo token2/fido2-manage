@@ -275,21 +275,39 @@ impl Piv {
         }
     }
 
-    /// Verify by fingerprint (OCC reference 0x96, Tlv(3) empty): prompts the
-    /// sensor; on a match the PIV security status is satisfied like a PIN verify.
-    #[allow(dead_code)]
+    /// Verify by fingerprint (OCC reference 0x96). Sends the Token2 "perform
+    /// match" request (0x01 0x00 — not the Yubico Bio 0x03 0x00), then polls the
+    /// vendor instruction 80 11 while the applet captures the fingerprint (each
+    /// poll blocks about a second and returns 0x9100 until the capture finishes).
+    /// On a match the PIV security status is satisfied just like a PIN verify.
+    /// (Decoded from a Companion-app USBPcap of a fingerprint-confirmed delete.)
     pub fn verify_fingerprint(&self) -> Result<()> {
+        // 1) perform-match request: 00 20 00 96 02 01 00
         let templ = [0x00u8, 0x20, 0x00, 0x96];
-        let data = [0x03u8, 0x00];
+        let data = [0x01u8, 0x00];
         let mut out = vec![0u8; 64];
         let mut out_len: std::os::raw::c_ulong = out.len() as _;
         let mut sw: c_int = 0;
         let _ = unsafe {
             t2piv_transfer_data(self.state, templ.as_ptr(), data.as_ptr(), data.len() as _, out.as_mut_ptr(), &mut out_len, &mut sw)
         };
+        // 2) poll for the result: 80 11 00 00 00 keeps returning 0x9100 while the
+        //    applet waits for the finger, then 0x61xx -> data ending 0x9000 on a
+        //    match (or an error status). The device paces each poll at ~1s, so no
+        //    extra delay is needed; cap the wait at about a minute.
+        let poll = [0x80u8, 0x11, 0x00, 0x00];
+        let mut guard = 0;
+        while sw == 0x9100 && guard < 60 {
+            guard += 1;
+            out_len = out.len() as _;
+            let _ = unsafe {
+                t2piv_transfer_data(self.state, poll.as_ptr(), std::ptr::null(), 0, out.as_mut_ptr(), &mut out_len, &mut sw)
+            };
+        }
         match sw {
             0x9000 => Ok(()),
             s if s >> 8 == 0x61 => Ok(()),
+            0x9100 => Err("timed out waiting for the fingerprint".into()),
             0x6a80 | 0x6a88 => Err("biometric PIV is not enabled on this key".into()),
             s if s & 0xfff0 == 0x63c0 => Err(format!("fingerprint did not match — {} attempt(s) left", s & 0x0f)),
             0x6983 => Err("biometric is blocked — use the PIN".into()),
