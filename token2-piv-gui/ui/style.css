@@ -610,3 +610,6 @@ h3 .ico, .lede .ico { width: 18px; height: 18px; flex-basis: 18px; }
 .enroll-fp{ margin:2px 0 14px; }
 @keyframes fp-draw{ 0%{ stroke-dashoffset:100; } 45%{ stroke-dashoffset:0; } 62%{ stroke-dashoffset:0; } 100%{ stroke-dashoffset:-100; } }
 @media (prefers-reduced-motion: reduce){ .fp-anim path{ animation:none; stroke-dashoffset:0; } }
+
+/* Preserve intentional line breaks in confirm-dialog explanations */
+#confirm-body{ white-space: pre-line; }
