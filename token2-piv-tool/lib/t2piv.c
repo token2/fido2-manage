@@ -2239,7 +2239,9 @@ static t2piv_rc _verify_bio_apdu(char *pin, size_t *p_pin_len, bool verify_spin,
     if (verify_spin) {
       apdu->st.lc = 0;
     } else {
-      memcpy(apdu->st.data, "\x03\x00", 2);
+      /* Token2 "perform fingerprint match" request.  Token2 uses 0x01 0x00
+       * here, not the 0x03 0x00 of the Yubico Bio protocol. */
+      memcpy(apdu->st.data, "\x01\x00", 2);
     }
   }
   return T2PIV_OK;
@@ -2272,6 +2274,43 @@ static t2piv_rc _t2piv_verify(t2piv_state *state, char *pin, size_t *p_pin_len, 
     state->tries = -1;
     return res;
   }
+
+  /*
+   * Token2 biometric match is asynchronous.  The "perform match" VERIFY
+   * (00 20 00 96 02 01 00) returns 0x9100 ("operation in progress") and the
+   * applet then waits for the fingerprint.  The result is collected by polling
+   * the vendor instruction 80 11 00 00 00, which blocks about one second per
+   * call and keeps returning 0x9100 until the capture finishes.  On completion
+   * the poll returns the match result (0x61xx -> data, ending 0x9000) or an
+   * error status (0x63Cx = no match / retries left, 0x6983 = blocked).
+   */
+  if (bio && !verify_spin) {
+    /* The device paces each poll at roughly one second, so no extra delay is
+     * needed here; cap the wait at about a minute. */
+    const int max_polls = 60;
+    int poll = 0;
+    while (sw == 0x9100 && poll++ < max_polls) {
+      APDU poll_apdu = {0};
+      poll_apdu.st.cla = 0x80;
+      poll_apdu.st.ins = 0x11;
+      poll_apdu.st.p1 = 0x00;
+      poll_apdu.st.p2 = 0x00;
+      poll_apdu.st.lc = 0x00;
+      recv_len = sizeof(data);
+      res = _t2piv_send_apdu(state, &poll_apdu, data, &recv_len, &sw);
+      yc_memzero(&poll_apdu, sizeof(poll_apdu));
+      if (res != T2PIV_OK) {
+        state->tries = -1;
+        return res;
+      }
+    }
+    if (sw == 0x9100) {
+      /* Timed out waiting for the fingerprint to be presented. */
+      state->tries = -1;
+      return T2PIV_GENERIC_ERROR;
+    }
+  }
+
   res = t2piv_translate_sw_ex(__FUNCTION__, sw);
   if (res == T2PIV_OK) {
     if (!bio && pin && p_pin_len) {

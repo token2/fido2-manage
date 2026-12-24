@@ -38,6 +38,20 @@ fn with_piv<T>(state: &State<AppState>, f: impl FnOnce(&Piv) -> R<T>) -> R<T> {
     f(piv)
 }
 
+/// Authorise a PIV write by user PIN, or by fingerprint when the PIN field is
+/// left empty (a Bio key with biometric PIV enabled). A successful fingerprint
+/// match satisfies the same PIV security status as a PIN verify. The applet must
+/// already be (re)selected in THIS invocation, since a re-select clears the
+/// verification -- so this is always called after piv.connect(), never across
+/// separate commands.
+fn verify_user(piv: &Piv, pin: &str) -> R<()> {
+    if pin.is_empty() {
+        piv.verify_fingerprint()
+    } else {
+        piv.verify_pin(pin)
+    }
+}
+
 /// A PIV write operation (generate, self-sign, import, delete). The reference tool
 /// authorises these with: SELECT PIV -> VERIFY PIN (unlocks the PIN-protected
 /// management key on Bio/PIN+ keys) -> GENERAL AUTHENTICATE the management key
@@ -48,7 +62,7 @@ fn with_piv_write<T>(state: &State<AppState>, pin: &str, f: impl FnOnce(&Piv) ->
     let cached = s.admin_key.clone();
     let piv = s.piv.as_ref().ok_or("No key connected")?;
     if !reader.is_empty() { let _ = piv.connect(&reader); }   // SELECT PIV
-    piv.verify_pin(pin)?;                                       // user-PIN authorisation
+    verify_user(piv, pin)?;                                     // user PIN, or fingerprint when the PIN is empty
     // Management-key authentication is best-effort, exactly like with_piv_write_key.
     // On Token2 keys the user PIN (verified above) authorises these writes - writing a
     // self-signed certificate into a slot, for example - as the Companion app shows, so
@@ -80,7 +94,7 @@ fn with_piv_write_key<T>(state: &State<AppState>, pin: &str, f: impl FnOnce(&Piv
     let cached = s.admin_key.clone();
     let piv = s.piv.as_ref().ok_or("No key connected")?;
     if !reader.is_empty() { let _ = piv.connect(&reader); }
-    piv.verify_pin(pin)?;
+    verify_user(piv, pin)?;                                     // user PIN, or fingerprint when the PIN is empty
     // Management-key authentication is best-effort. On Token2 keys the user PIN
     // (verified above) is what authorises generate/import and the proprietary
     // minidriver container writes - the Companion app provisions with the PIN alone,
@@ -482,7 +496,7 @@ pub async fn import_cert(state: State<'_, AppState>, slot: u8, pin: String) -> R
     let der = certs::cert_to_der(&bytes)?;
     let summary = certs::summarize(&der)?;
     with_piv(&state, |p| {
-        p.verify_pin(&pin)?;
+        verify_user(p, &pin)?;
         p.write_cert(slot, &der)
     })?;
     Ok(Some(summary))
@@ -589,7 +603,7 @@ pub fn delete_slot(state: State<AppState>, slot: u8, pin: String, cert: bool, ke
     let cached = s2.admin_key.clone();
     let piv = s2.piv.as_ref().ok_or("No key connected")?;
     if !reader.is_empty() { let _ = piv.connect(&reader); }   // SELECT PIV
-    piv.verify_pin(&pin)?;                                      // user PIN (unlocks mgmt key)
+    verify_user(piv, &pin)?;                                    // user PIN, or fingerprint when the PIN is empty (unlocks mgmt key)
 
     // authenticate the management key (cached, else factory default)
     let mut good: Option<Vec<u8>> = None;

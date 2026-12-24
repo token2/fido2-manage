@@ -333,11 +333,16 @@ async function openPivFpDialog() {
   card.scrollIntoView({ behavior: "smooth", block: "center" });
   card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1200);
 }
+// Cached biometric-PIV binding state for the connected key, so the PIV write
+// dialogs can offer an explicit "PIN / fingerprint" choice without re-querying.
+let pivFpState = { supported: false, enabled: false };
 async function loadPivFpCard() {
-  const card = $("#piv-fp-card"); if (!card) return;
-  if (!info) { card.hidden = true; return; }
+  const card = $("#piv-fp-card");
+  if (!info) { pivFpState = { supported: false, enabled: false }; if (card) card.hidden = true; return; }
   let st = { supported: false, enabled: false };
   try { st = await invoke("piv_fp_binding_status"); } catch (_) {}
+  pivFpState = st;
+  if (!card) return;
   card.hidden = !st.supported;               // show only when the key supports it
   const t = $("#piv-fp-toggle");
   if (t) t.checked = !!st.enabled;           // reflect the REAL on/off state
@@ -495,12 +500,57 @@ $("#confirm-mgm-wrap").append(Object.assign(document.createElement("span"), { cl
 }
 
 // ---- dialogs ---------------------------------------------------------------
+// PIV write dialogs that authorise with the PIV PIN. On a key with biometric
+// PIV enabled, offer an explicit PIN-or-fingerprint choice; picking fingerprint
+// hides the PIN field (and drops its "required") so the operation submits with
+// an empty PIN, which the backend authorises with a fingerprint match.
+const PIV_WRITE_DIALOGS = ["dlg-generate", "dlg-selfsign", "dlg-pfx", "dlg-piv-delete"];
+function applyAuthChoice(form) {
+  const pinInput = form.querySelector('input[name="pin"]');
+  if (!pinInput) return;
+  const pinLabel = pinInput.closest("label") || pinInput;
+  const fp = formUsesFp(form);
+  pinLabel.hidden = fp;
+  pinInput.required = !fp;
+  if (fp) pinInput.value = "";
+}
+function formUsesFp(form) {
+  const sel = form && form.querySelector('input[name="authmethod"]:checked');
+  return !!(sel && sel.value === "fp");
+}
+function setupAuthChooser(dlg, form) {
+  const pinInput = form.querySelector('input[name="pin"]');
+  if (!pinInput) return;
+  const pinLabel = pinInput.closest("label") || pinInput;
+  let row = form.querySelector(".auth-method");
+  if (!pivFpState.enabled) {           // no biometric PIV -> plain PIN field
+    if (row) row.remove();
+    pinLabel.hidden = false;
+    pinInput.required = true;
+    return;
+  }
+  if (!row) {
+    row = document.createElement("div");
+    row.className = "auth-method";
+    row.innerHTML =
+      '<span class="auth-method-q">' + T("Authorise with") + "</span>" +
+      '<label><input type="radio" name="authmethod" value="pin" checked> ' + T("PIN") + "</label>" +
+      '<label><input type="radio" name="authmethod" value="fp"> ' + T("Fingerprint") + "</label>";
+    pinLabel.parentNode.insertBefore(row, pinLabel);
+    row.addEventListener("change", () => applyAuthChoice(form));
+  }
+  const pinRadio = row.querySelector('input[value="pin"]');
+  if (pinRadio) pinRadio.checked = true;   // default to PIN each time the dialog opens
+  applyAuthChoice(form);
+}
+
 let dialogCtx = {};
 function openDialog(id, ctx = {}) {
   dialogCtx = ctx;
   const dlg = $("#" + id);
   const form = $("form", dlg);
   form.reset();
+  if (PIV_WRITE_DIALOGS.includes(id)) setupAuthChooser(dlg, form);
   $$(".err", form).forEach((x) => x.remove());
   $$("[data-slot-label]", dlg).forEach((x) => (x.textContent = ctx.label || ""));
   // Admin PIN dialog: default the Algorithm selector to the key's CURRENT algorithm
@@ -586,17 +636,20 @@ $$("dialog form[data-cmd]").forEach((form) => {
           }
           case "generate_key": {
             const opt = $("#gen-algorithm").selectedOptions[0];
+            const fpUse = formUsesFp(form);
             form.closest("dialog").close("ok");
-            progress.show(T("Generating {algo} key in slot {label}…", { algo: opt ? opt.textContent : f.algorithm, label: dialogCtx.label }) + T(ALGO_HINT(f.algorithm)));
+            progress.show((fpUse ? T("Touch the fingerprint sensor, then wait — ") : "")
+              + T("Generating {algo} key in slot {label}…", { algo: opt ? opt.textContent : f.algorithm, label: dialogCtx.label }) + T(ALGO_HINT(f.algorithm)));
             let g;
             try {
               g = await invoke("generate_key", {
                 slot: dialogCtx.slot, algorithm: f.algorithm, pinPolicy: f.pin_policy, touchPolicy: f.touch_policy, pin: f.pin,
               });
               if (f.selfsign && opt && opt.dataset.canSign) {
-                progress.show(f.touch_policy === "always" || f.touch_policy === "cached"
-                  ? "Creating self-signed certificate: touch the key when it blinks…"
-                  : "Creating self-signed certificate (signing on the device)…");
+                progress.show((fpUse ? T("Touch the fingerprint sensor again — ") : "")
+                  + (f.touch_policy === "always" || f.touch_policy === "cached"
+                  ? "creating self-signed certificate: touch the key when it blinks…"
+                  : "creating self-signed certificate (signing on the device)…"));
                 await invoke("self_sign", { slot: dialogCtx.slot, commonName: f.cn, days: Number(f.days), pin: f.pin });
               }
             } finally { progress.hide(); }
@@ -611,10 +664,14 @@ $$("dialog form[data-cmd]").forEach((form) => {
           case "delete_slot": {
             const cert = !!f.cert, key = !!f.key;
             if (!cert && !key) return toast("Choose what to remove", true);
+            const fpUse = formUsesFp(form);
             const label = $("#del-slot-label").textContent;
             const slot = parseInt(label, 16) || dialogCtx.slot;
             form.closest("dialog").close("ok");
-            await busy(async () => { await invoke("delete_slot", { slot, pin: f.pin, cert, key }); });
+            if (fpUse) progress.show(T("Touch the fingerprint sensor to authorise…"));
+            try {
+              await busy(async () => { await invoke("delete_slot", { slot, pin: f.pin, cert, key }); });
+            } finally { if (fpUse) progress.hide(); }
             const what = [cert && T("certificate"), key && T("private key")].filter(Boolean).join(T(" and "));
             toast(T("Deleted the {what} from slot {label}", { what, label }));
             await refreshSlots();
@@ -623,8 +680,9 @@ $$("dialog form[data-cmd]").forEach((form) => {
           case "import_pfx": {
             const path = form.file.dataset.path;
             if (!path) return toast("Choose a file first", true);
+            const fpUse = formUsesFp(form);
             form.closest("dialog").close("ok");
-            progress.show("Importing key into the device…");
+            progress.show((fpUse ? T("Touch the fingerprint sensor, then ") : "") + T("Importing key into the device…"));
             let r;
             try {
               r = await invoke("import_pfx", { slot: dialogCtx.slot, path, pin: f.pin, password: f.password || "", pinPolicy: f.pin_policy, touchPolicy: f.touch_policy });
@@ -635,11 +693,9 @@ $$("dialog form[data-cmd]").forEach((form) => {
           }
           case "self_sign": {
             form.closest("dialog").close("ok");
-            // fpUse was referenced here without ever being defined, which made this action
-            // fail with "fpUse is not defined". Fingerprint is used when the PIV fingerprint
-            // binding is on and no PIN was typed.
-            const fpToggle = $("#piv-fp-toggle");
-            const fpUse = !!(fpToggle && fpToggle.checked) && !f.pin;
+            // Fingerprint is used when the dialog's auth chooser is set to it
+            // (the key has biometric PIV enabled); the PIN field is then empty.
+            const fpUse = formUsesFp(form);
             const sm = slots.find((x) => x.slot === dialogCtx.slot);
             const needTouch = !!(sm && sm.meta && (sm.meta.touch_policy === 2 || sm.meta.touch_policy === 3));
             progress.show(fpUse ? "Touch the fingerprint sensor to authorise signing…"

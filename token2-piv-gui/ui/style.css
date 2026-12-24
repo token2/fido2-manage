@@ -589,3 +589,9 @@ h3 .ico, .lede .ico { width: 18px; height: 18px; flex-basis: 18px; }
 #key-list .kl-text{ display:flex; flex-direction:column; min-width:0; }
 #key-list .kl-title{ font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #key-list .kl-sub{ font-size:11px; color:var(--muted,#8a8f98); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+/* PIV write dialogs: explicit PIN / fingerprint authorisation chooser */
+.auth-method{ display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin:6px 0 10px; }
+.auth-method .auth-method-q{ font-size:13px; color:var(--muted,#8a8f98); }
+.auth-method label{ display:inline-flex; align-items:center; gap:6px; margin:0; font-size:13px; cursor:pointer; }
+.auth-method input[type=radio]{ margin:0; }
