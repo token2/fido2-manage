@@ -241,16 +241,22 @@ impl Piv {
     /// Bind (enrol) the on-card fingerprint to biometric PIV auth, mirroring the
     /// Token2 Companion app: PIV `VERIFY` to key reference 0x96 (OCC / on-card
     /// comparison, the YubiKey-Bio-style reference) with a TLV carrying the
-    /// current PIN — `00 20 00 96 <Lc> 03 <len> 01 <pin-ascii> FF FF`.
-    /// Verified against a USBPcap of the Companion app doing this over CCID,
-    /// non-elevated. `enable=false` clears the binding via VERIFY P1=0xFF.
+    /// current PIN — `00 20 00 96 0B 03 09 <01|00> <PIN padded to 8 with FF>`.
+    /// P1 is 0x00 for both enable and disable; only the leading data byte flips.
+    /// Verified against a USBPcap of the Companion app toggling on and off over
+    /// CCID, non-elevated (a 7-digit PIN -> 7 ASCII bytes + one 0xFF).
     pub fn set_fingerprint_binding(&self, pin: &str, enable: bool) -> Result<()> {
-        // 00 20 00 96 0b 03 09 <01=enable|00=disable> <PIN ascii> ff ff
-        // (from a USBPcap of the Token2 Companion app toggling on and off).
         let templ = [0x00u8, 0x20, 0x00, 0x96];
+        // Inner block is always 9 bytes: 01/00 (enable/disable) + an 8-byte PIN
+        // field right-padded with 0xFF. The PIN field must be padded to 8 — NOT
+        // suffixed with a fixed two 0xFF bytes, which only lands on 9 bytes for a
+        // 6-digit PIN and overruns the field for a 7- or 8-digit PIN, so the key
+        // rejects it with 6A80 ("incorrect parameters").
         let mut inner = vec![if enable { 0x01u8 } else { 0x00 }];
-        inner.extend_from_slice(pin.as_bytes());
-        inner.extend_from_slice(&[0xff, 0xff]);
+        let mut pin_field = pin.as_bytes().to_vec();
+        pin_field.truncate(8);
+        while pin_field.len() < 8 { pin_field.push(0xff); }
+        inner.extend_from_slice(&pin_field);
         let mut data = vec![0x03u8, inner.len() as u8];
         data.extend_from_slice(&inner);
         let mut out = vec![0u8; 64];
