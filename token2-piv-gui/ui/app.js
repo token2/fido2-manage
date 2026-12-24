@@ -1060,7 +1060,7 @@ async function fidoUnlock(useUv = false) {
   if (useUv && wantsPasskeys && fidoInfo.has_pin) {
     return toast("Managing passkeys needs the PIN on this key. Enter the PIN to list passkeys; the fingerprint is used when you sign in.", true);
   }
-  if (useUv) progress.show("Touch the fingerprint sensor…");
+  if (useUv) progress.show("Touch the fingerprint sensor…", true);
   try {
     await busy(async () => {
       fidoPin = pin;
@@ -1072,7 +1072,7 @@ async function fidoUnlock(useUv = false) {
 }
 // wrap fingerprint-authorised calls with a touch prompt
 async function uvCall(fn) {
-  if (fidoPin === "" && fidoInfo && fidoInfo.has_uv) progress.show("Touch the fingerprint sensor…");
+  if (fidoPin === "" && fidoInfo && fidoInfo.has_uv) progress.show("Touch the fingerprint sensor…", true);
   try { return await fn(); } finally { progress.hide(); }
 }
 async function loadPasskeys(pin = fidoPin) {
@@ -1705,7 +1705,7 @@ $("#btn-t2-fp").addEventListener("click", async () => {
   showPage("otp-protection");
 });
 $("#btn-t2-unlock-fp").addEventListener("click", async () => {
-  progress.show("Touch the fingerprint sensor…");
+  progress.show("Touch the fingerprint sensor…", true);
   try {
     await busy(async () => {
       t2Info.pin = await invoke("t2otp_verify_fingerprint");

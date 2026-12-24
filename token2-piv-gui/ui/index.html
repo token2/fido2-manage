@@ -631,6 +631,15 @@
 <dialog id="dlg-enroll-progress">
   <form method="dialog">
     <h3>Enrolling fingerprint</h3>
+    <div class="fp-anim enroll-fp" aria-hidden="true">
+      <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+        <path pathLength="100" d="M4 50 A46 46 0 1 1 96 50 A46 46 0 1 1 4 50"/>
+        <path pathLength="100" d="M28.78 80.31 A37 37 0 1 1 71.22 80.31"/>
+        <path pathLength="100" d="M33.37 73.76 A29 29 0 1 1 66.63 73.76"/>
+        <path pathLength="100" d="M37.95 67.20 A21 21 0 1 1 62.05 67.20"/>
+        <path pathLength="100" d="M38.74 56.50 A13 13 0 1 1 61.26 56.50"/>
+      </svg>
+    </div>
     <p id="enroll-text" class="enroll-text"></p>
     <div class="bar"><i id="enroll-bar"></i></div>
     <p id="enroll-status" class="hint"></p>
@@ -756,7 +765,7 @@
 
 <div id="progress" hidden>
   <div class="card">
-    <div id="progress-fp" hidden aria-hidden="true">
+    <div id="progress-fp" class="fp-anim" hidden aria-hidden="true">
       <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
         <path pathLength="100" d="M4 50 A46 46 0 1 1 96 50 A46 46 0 1 1 4 50"/>
         <path pathLength="100" d="M28.78 80.31 A37 37 0 1 1 71.22 80.31"/>
