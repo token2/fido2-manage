@@ -590,8 +590,20 @@ h3 .ico, .lede .ico { width: 18px; height: 18px; flex-basis: 18px; }
 #key-list .kl-title{ font-weight:600; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #key-list .kl-sub{ font-size:11px; color:var(--muted,#8a8f98); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
-/* PIV write dialogs: explicit PIN / fingerprint authorisation chooser */
-.auth-method{ display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin:6px 0 10px; }
-.auth-method .auth-method-q{ font-size:13px; color:var(--muted,#8a8f98); }
-.auth-method label{ display:inline-flex; align-items:center; gap:6px; margin:0; font-size:13px; cursor:pointer; }
-.auth-method input[type=radio]{ margin:0; }
+/* PIV write dialogs: explicit PIN / fingerprint authorisation (standard select) */
+.auth-method{ display:flex; align-items:center; gap:10px; margin:6px 0 12px; font-weight:400; cursor:default; }
+.auth-method .auth-method-q{ font-size:13px; color:var(--ink-soft,#99a2b2); }
+.auth-method select{ width:auto; min-width:150px; }
+
+/* Animated fingerprint shown while the key waits for a touch */
+#progress-fp{ align-self:center; }
+#progress-fp svg{ display:block; width:104px; height:104px; }
+#progress-fp path{ fill:none; stroke:var(--brand); stroke-width:4; stroke-linecap:round;
+  stroke-dasharray:100; stroke-dashoffset:100; animation:fp-draw 2.4s ease-in-out infinite; }
+#progress-fp path:nth-child(1){ animation-delay:0s; }
+#progress-fp path:nth-child(2){ animation-delay:.12s; }
+#progress-fp path:nth-child(3){ animation-delay:.24s; }
+#progress-fp path:nth-child(4){ animation-delay:.36s; }
+#progress-fp path:nth-child(5){ animation-delay:.48s; }
+@keyframes fp-draw{ 0%{ stroke-dashoffset:100; } 45%{ stroke-dashoffset:0; } 62%{ stroke-dashoffset:0; } 100%{ stroke-dashoffset:-100; } }
+@media (prefers-reduced-motion: reduce){ #progress-fp path{ animation:none; stroke-dashoffset:0; } }
