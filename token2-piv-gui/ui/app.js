@@ -2655,10 +2655,24 @@ async function connectFido(p) {
   // for it regardless of OS.
   const selK = selectedKeyEntry();
   const pinnedHidOnly = !!(selK && !selK.reader && selK.hid_path);
+  // With more than one key present, HID enumeration cannot reliably tell two keys
+  // apart — a key's hid/ccid faces are collapsed to one entry and Token2 keys all
+  // share vendor 0x349e — so HID-first can bind FIDO to the WRONG key (e.g. a
+  // second plugged key), which then mislabels the panel and sends fingerprint
+  // enrollment to the wrong device. For a reader-based selected key, bind over ITS
+  // reader's CCID tunnel first: pickReader() honours the selected reader, so that
+  // is unambiguous. HID stays the primary route for a single key and HID-only keys.
+  const multiKey = (Array.isArray(_keyList) ? _keyList.length : 0) >= 2;
+  const ccidFirst = multiKey && !!(selK && selK.reader);
   const hidOpenable = isElevated || envOs !== "windows";
   if (hidOpenable || pinnedHidOnly) {
-    if (await tryHid()) return;
-    if (await tryCcid()) return;
+    if (ccidFirst) {
+      if (await tryCcid()) return;
+      if (await tryHid()) return;
+    } else {
+      if (await tryHid()) return;
+      if (await tryCcid()) return;
+    }
     _fidoMsgShown = true;
     if (!hidOpenable && pinnedHidOnly) {
       toast("This FIDO key is USB-HID only. On Windows it can be managed only as administrator — right-click the app and choose \"Run as administrator\".", true);
