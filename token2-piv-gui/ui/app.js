@@ -77,16 +77,19 @@ async function busy(fn) {
 // feedback, so we show the stage and elapsed time.
 const progress = {
   t0: 0, timer: null,
-  show(text) {
+  // `fp` true shows the animated fingerprint (and hides the bar) while the key waits for a touch.
+  show(text, fp) {
     if (!this.timer) {
       this.t0 = Date.now();
       this.timer = setInterval(() => ($("#progress-elapsed").textContent = `${Math.round((Date.now() - this.t0) / 1000)} s`), 500);
       $("#progress-elapsed").textContent = "0 s";
     }
     $("#progress-text").textContent = text;
+    const img = $("#progress-fp"); if (img) img.hidden = !fp;
+    const bar = $("#progress-bar"); if (bar) bar.hidden = !!fp;
     $("#progress").hidden = false;
   },
-  hide() { clearInterval(this.timer); this.timer = null; $("#progress").hidden = true; },
+  hide() { clearInterval(this.timer); this.timer = null; const img = $("#progress-fp"); if (img) img.hidden = true; $("#progress").hidden = true; },
 };
 const ALGO_HINT = (a) => /RSA4096/.test(a) ? " This takes 1–3 minutes on the device." : /RSA3072/.test(a) ? " This takes up to a minute." : /RSA/.test(a) ? " This takes a few seconds." : "";
 function fmtDate(ts) {
@@ -515,7 +518,7 @@ function applyAuthChoice(form) {
   if (fp) pinInput.value = "";
 }
 function formUsesFp(form) {
-  const sel = form && form.querySelector('input[name="authmethod"]:checked');
+  const sel = form && form.querySelector('select[name="authmethod"]');
   return !!(sel && sel.value === "fp");
 }
 function setupAuthChooser(dlg, form) {
@@ -530,17 +533,19 @@ function setupAuthChooser(dlg, form) {
     return;
   }
   if (!row) {
-    row = document.createElement("div");
+    row = document.createElement("label");
     row.className = "auth-method";
     row.innerHTML =
       '<span class="auth-method-q">' + T("Authorise with") + "</span>" +
-      '<label><input type="radio" name="authmethod" value="pin" checked> ' + T("PIN") + "</label>" +
-      '<label><input type="radio" name="authmethod" value="fp"> ' + T("Fingerprint") + "</label>";
+      '<select name="authmethod">' +
+      '<option value="pin">' + T("PIN") + "</option>" +
+      '<option value="fp">' + T("Fingerprint") + "</option>" +
+      "</select>";
     pinLabel.parentNode.insertBefore(row, pinLabel);
     row.addEventListener("change", () => applyAuthChoice(form));
   }
-  const pinRadio = row.querySelector('input[value="pin"]');
-  if (pinRadio) pinRadio.checked = true;   // default to PIN each time the dialog opens
+  const sel = row.querySelector('select[name="authmethod"]');
+  if (sel) sel.value = "pin";   // default to PIN each time the dialog opens
   applyAuthChoice(form);
 }
 
@@ -639,7 +644,7 @@ $$("dialog form[data-cmd]").forEach((form) => {
             const fpUse = formUsesFp(form);
             form.closest("dialog").close("ok");
             progress.show((fpUse ? T("Touch the fingerprint sensor, then wait — ") : "")
-              + T("Generating {algo} key in slot {label}…", { algo: opt ? opt.textContent : f.algorithm, label: dialogCtx.label }) + T(ALGO_HINT(f.algorithm)));
+              + T("Generating {algo} key in slot {label}…", { algo: opt ? opt.textContent : f.algorithm, label: dialogCtx.label }) + T(ALGO_HINT(f.algorithm)), fpUse);
             let g;
             try {
               g = await invoke("generate_key", {
@@ -649,7 +654,7 @@ $$("dialog form[data-cmd]").forEach((form) => {
                 progress.show((fpUse ? T("Touch the fingerprint sensor again — ") : "")
                   + (f.touch_policy === "always" || f.touch_policy === "cached"
                   ? "creating self-signed certificate: touch the key when it blinks…"
-                  : "creating self-signed certificate (signing on the device)…"));
+                  : "creating self-signed certificate (signing on the device)…"), fpUse);
                 await invoke("self_sign", { slot: dialogCtx.slot, commonName: f.cn, days: Number(f.days), pin: f.pin });
               }
             } finally { progress.hide(); }
@@ -668,7 +673,7 @@ $$("dialog form[data-cmd]").forEach((form) => {
             const label = $("#del-slot-label").textContent;
             const slot = parseInt(label, 16) || dialogCtx.slot;
             form.closest("dialog").close("ok");
-            if (fpUse) progress.show(T("Touch the fingerprint sensor to authorise…"));
+            if (fpUse) progress.show(T("Touch the fingerprint sensor to authorise…"), true);
             try {
               await busy(async () => { await invoke("delete_slot", { slot, pin: f.pin, cert, key }); });
             } finally { if (fpUse) progress.hide(); }
@@ -682,7 +687,7 @@ $$("dialog form[data-cmd]").forEach((form) => {
             if (!path) return toast("Choose a file first", true);
             const fpUse = formUsesFp(form);
             form.closest("dialog").close("ok");
-            progress.show((fpUse ? T("Touch the fingerprint sensor, then ") : "") + T("Importing key into the device…"));
+            progress.show((fpUse ? T("Touch the fingerprint sensor, then ") : "") + T("Importing key into the device…"), fpUse);
             let r;
             try {
               r = await invoke("import_pfx", { slot: dialogCtx.slot, path, pin: f.pin, password: f.password || "", pinPolicy: f.pin_policy, touchPolicy: f.touch_policy });
@@ -700,7 +705,7 @@ $$("dialog form[data-cmd]").forEach((form) => {
             const needTouch = !!(sm && sm.meta && (sm.meta.touch_policy === 2 || sm.meta.touch_policy === 3));
             progress.show(fpUse ? "Touch the fingerprint sensor to authorise signing…"
               : needTouch ? "Creating self-signed certificate: touch the key when it blinks…"
-              : "Creating self-signed certificate (signing on the device)…");
+              : "Creating self-signed certificate (signing on the device)…", fpUse);
             try {
               await invoke("self_sign", { slot: dialogCtx.slot, commonName: f.common_name, days: Number(f.days), pin: f.pin });
             } finally { progress.hide(); }
