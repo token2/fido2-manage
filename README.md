@@ -93,9 +93,9 @@ platform:
 
 - **Windows** — portable folder `token2-key-manager\` containing `fido2-manage.exe`,
   the other CLI tools, the GUI, and all DLLs.
-- **Linux** — a `.deb` (recommended; pulls in `pcscd` automatically, no FUSE
+- **Linux** —  `.deb` and `.rpm` (recommended; pulls in `pcscd` automatically, no FUSE
   needed), an **AppImage**, and a portable folder. See *Linux notes* below.
-- **macOS** — a signed/notarized `.dmg`, and a portable folder.
+- **macOS** — a signed/notarized `.dmg` 
 
 In the AppImage, the CLI tools are reachable with
 `./Token2-Key-Manager-x86_64.AppImage --tool fido2-manage -list` (or by symlinking
