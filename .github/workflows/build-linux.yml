@@ -85,15 +85,34 @@ jobs:
           # libfido2 is statically linked into the binary — nothing to bundle for it.
           # Copy only libt2piv's own non-system deps (never libfido2).
           # bundle the GUI's non-system shared-lib dependencies (t2piv, fido2, cbor,
-          # pcsclite, ssl, etc.) so the AppImage is self-contained for PC/SC too
+          # ssl, etc.) so the portable folder is self-contained
           ldd token2-piv-gui/src-tauri/target/release/token2-key-manager \
             | awk '/=> \//{print $3}' \
-            | grep -Ei "t2piv|fido2|cbor|pcsclite|crypto|ssl" \
+            | grep -Ei "t2piv|fido2|cbor|crypto|ssl" \
             | xargs -r -I{} cp -L {} "$RUNNER_TEMP/artifacts/portable/" 2>/dev/null || true
-          # also copy libpcsclite explicitly (it may be dlopen'd, not in ldd)
-          for p in /usr/lib/*/libpcsclite.so.1 /usr/lib/libpcsclite.so.1; do [ -f "$p" ] && cp -L "$p" "$RUNNER_TEMP/artifacts/portable/" 2>/dev/null || true; done
-          # launcher that guarantees the bundled libfido2 wins over any system copy
-          printf '%s\n' '#!/bin/sh' 'HERE="$(dirname "$(readlink -f "$0")")"' 'export LD_LIBRARY_PATH="$HERE:$LD_LIBRARY_PATH"' 'exec "$HERE/token2-key-manager" "$@"' > "$RUNNER_TEMP/artifacts/portable/run.sh"
+          # libpcsclite.so.1 (issue #96): it is the CLIENT side of the pcscd protocol
+          # and must match the host's pcscd daemon, so a copy from the build host must
+          # NOT shadow the host's (that breaks PC/SC where pcscd differs, e.g. Debian
+          # 13). But it is a NEEDED lib, so dropping it entirely would stop the app
+          # LAUNCHING on a host without pcsc-lite. So bundle it as a FALLBACK in a dir
+          # that is NOT on the default search path: run.sh adds that dir only when the
+          # host has no libpcsclite, so the host's copy is used when present (matches
+          # pcscd) and the bundled one only keeps the app running when it is absent.
+          mkdir -p "$RUNNER_TEMP/artifacts/portable/pcsc-fallback"
+          for p in /usr/lib/*/libpcsclite.so.1 /usr/lib/libpcsclite.so.1; do [ -f "$p" ] && cp -L "$p" "$RUNNER_TEMP/artifacts/portable/pcsc-fallback/" 2>/dev/null || true; done
+          # launcher: bundled libs (libfido2 etc.) win over system copies, but the PC/SC
+          # client lib must match the host's pcscd — so use the host's libpcsclite when
+          # present and fall back to the bundled copy only when it is absent, so the app
+          # still launches on a host without pcsc-lite (issue #96).
+          cat > "$RUNNER_TEMP/artifacts/portable/run.sh" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export LD_LIBRARY_PATH="$HERE:$LD_LIBRARY_PATH"
+          if ! ( ldconfig -p 2>/dev/null | grep -q "libpcsclite\.so\.1" || ls /usr/lib/libpcsclite.so.1 /usr/lib/*/libpcsclite.so.1 /usr/lib64/libpcsclite.so.1 /lib/*/libpcsclite.so.1 >/dev/null 2>&1 ); then
+            export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$HERE/pcsc-fallback"
+          fi
+          exec "$HERE/token2-key-manager" "$@"
+          EOF
           chmod +x "$RUNNER_TEMP/artifacts/portable/run.sh"
           ls -la "$RUNNER_TEMP/artifacts/portable" || true
 
@@ -148,6 +167,14 @@ jobs:
           fi
           export WEBKIT_DISABLE_COMPOSITING_MODE=1
           export WEBKIT_DISABLE_DMABUF_RENDERER=1
+          # PC/SC client lib must match the host's pcscd: use the host's libpcsclite
+          # when present, and fall back to the bundled copy (moved to pcsc-fallback/
+          # after linuxdeploy) only when the host has none, so the app still launches
+          # on a host without pcsc-lite (issue #96).
+          if [ -d "$APPDIR/usr/lib/pcsc-fallback" ] && \
+             ! ( ldconfig -p 2>/dev/null | grep -q "libpcsclite\.so\.1" || ls /usr/lib/libpcsclite.so.1 /usr/lib/*/libpcsclite.so.1 /usr/lib64/libpcsclite.so.1 /lib/*/libpcsclite.so.1 >/dev/null 2>&1 ); then
+            export LD_LIBRARY_PATH="$APPDIR/usr/lib/pcsc-fallback${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
           EOF
           # ---- run linuxdeploy + gtk plugin to populate & patch the AppDir --------
           mkdir -p "$RUNNER_TEMP/ld"
@@ -179,6 +206,18 @@ jobs:
             $DDO \
             --desktop-file "$APPDIR/usr/share/applications/token2-key-manager.desktop" \
             --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/token2-key-manager.png"
+          # Issue #96: libpcsclite is the client side of the pcscd protocol and must
+          # match the host's pcscd daemon. It is NOT on the AppImage excludelist, so
+          # linuxdeploy bundles it in usr/lib where it would shadow the host's. But it
+          # is a NEEDED lib, so deleting it would stop the app launching on a host
+          # without pcsc-lite. Move it to a fallback dir OFF the default search path:
+          # the apprun hook adds that dir only when the host has no libpcsclite, so the
+          # host's copy is used when present and the bundled one only keeps the app
+          # running when it is absent.
+          mkdir -p "$APPDIR/usr/lib/pcsc-fallback"
+          for f in "$APPDIR"/usr/lib/libpcsclite.so* "$APPDIR"/usr/lib/*/libpcsclite.so*; do
+            [ -e "$f" ] && mv "$f" "$APPDIR/usr/lib/pcsc-fallback/" 2>/dev/null || true
+          done
           # ---- package with appimagetool + modern type2-runtime (no libfuse2) ----
           mkdir -p "$RUNNER_TEMP/ait" "$RUNNER_TEMP/artifacts"
           ( cd "$RUNNER_TEMP/ait"
@@ -224,7 +263,14 @@ jobs:
           export LD_LIBRARY_PATH="/opt/token2-key-manager:$LD_LIBRARY_PATH"
           exec "/opt/token2-key-manager/fido2-manage" "$@"
           EOF
-          chmod +x "$PKG/usr/bin/token2-key-manager" "$PKG/usr/bin/fido2-manage"
+          # token2-piv-tool on PATH too (issue #97): a general PIV CLI like
+          # yubico-piv-tool, useful on its own.
+          cat > "$PKG/usr/bin/token2-piv-tool" <<'EOF'
+          #!/bin/sh
+          export LD_LIBRARY_PATH="/opt/token2-key-manager:$LD_LIBRARY_PATH"
+          exec "/opt/token2-key-manager/token2-piv-tool" "$@"
+          EOF
+          chmod +x "$PKG/usr/bin/token2-key-manager" "$PKG/usr/bin/fido2-manage" "$PKG/usr/bin/token2-piv-tool"
           # icon + desktop entry
           ICON=token2-piv-gui/src-tauri/icons/icon.png
           [ -f "$ICON" ] && cp "$ICON" "$PKG/usr/share/icons/hicolor/256x256/apps/token2-key-manager.png" || true
