@@ -6,20 +6,24 @@ on:
 jobs:
   build:
     # Pinned (not ubuntu-latest): the build host's glibc sets the MINIMUM glibc the
-    # binaries require. ubuntu-latest (26.04, glibc 2.43) produced binaries that
-    # failed on Debian 13 / Fedora with "GLIBC_2.43 not found". 24.04 (glibc 2.39)
-    # still ships webkit2gtk-4.1 but runs on older distros. Do NOT bump to a newer
-    # image without checking the oldest distro you want to support.
+    # binaries require, so build on the OLDEST still-supported Ubuntu LTS. This is
+    # also what the appimage.github.io catalog requires: its automated test runs on
+    # the oldest LTS in standard support, so an AppImage built on a newer host fails
+    # there. 24.04 (glibc 2.39) was too new — the catalog host (22.04, glibc 2.35)
+    # rejected the binaries with "GLIBC_2.36/2.38 not found" and the app exited at
+    # launch. 22.04 (glibc 2.35) still ships webkit2gtk-4.1 (libwebkit2gtk-4.1-dev,
+    # libc6 >= 2.35). Do NOT bump to a newer image without checking the oldest distro
+    # / catalog host you want to support.
     #
     # Two native builds (no cross-compilation): x86_64 on the standard runner and
-    # aarch64 on GitHub's free ARM64 runner (ubuntu-24.04-arm, same glibc 2.39).
+    # aarch64 on GitHub's free ARM64 runner (ubuntu-22.04-arm, same glibc 2.35).
     # The aarch64 .deb targets ARM Linux such as Asahi/Debian on Apple-silicon Macs.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04,     arch: x86_64,  debarch: amd64, rpmarch: x86_64 }
-          - { runner: ubuntu-24.04-arm, arch: aarch64, debarch: arm64, rpmarch: aarch64 }
+          - { runner: ubuntu-22.04,     arch: x86_64,  debarch: amd64, rpmarch: x86_64 }
+          - { runner: ubuntu-22.04-arm, arch: aarch64, debarch: arm64, rpmarch: aarch64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -184,8 +188,12 @@ jobs:
             wget -q https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${{ matrix.arch }} -O runtime-${{ matrix.arch }} && chmod +x runtime-${{ matrix.arch }} || true )
           RT="$RUNNER_TEMP/ait/runtime-${{ matrix.arch }}"
           RTOPT=""; [ -s "$RT" ] && RTOPT="--runtime-file $RT"
+          # Name: version + arch, NO "Linux" (all AppImages are for Linux; the
+          # catalog warns on 'Linux' in the name). Upload to the GitHub release
+          # under THIS exact name so the appimage.github.io entry stays clean.
+          VER=0.2.4
           ARCH=${{ matrix.arch }} "$RUNNER_TEMP/ait/squashfs-root/AppRun" $RTOPT \
-            "$APPDIR" "$RUNNER_TEMP/artifacts/Token2-Key-Manager-${{ matrix.arch }}.AppImage"
+            "$APPDIR" "$RUNNER_TEMP/artifacts/Token2-Key-Manager-${VER}-${{ matrix.arch }}.AppImage"
           ls -la "$RUNNER_TEMP/artifacts/" || true
 
       - name: Build .deb
@@ -238,10 +246,10 @@ jobs:
           Section: utils
           Priority: optional
           Architecture: ${{ matrix.debarch }}
-          Maintainer: Token2 Sarl <info@token2.com>
+          Maintainer: Token2 Sarl <support@token2.com>
           Homepage: https://www.token2.com
-          Vcs-Browser: https://github.com/token2/librekeycompanion_desktop
-          Vcs-Git: https://github.com/token2/librekeycompanion_desktop.git
+          Vcs-Browser: https://github.com/token2/fido2-manage
+          Vcs-Git: https://github.com/token2/fido2-manage.git
           Installed-Size: $INSTALLED_KB
           Depends: pcscd, libpcsclite1, libccid, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libgtk-3-0
           Description: Token2 Key Manager - fido2-manage GUI with PIV and OTP management
@@ -280,8 +288,8 @@ jobs:
           cat > "$DOCDIR/copyright" <<EOF
           Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
           Upstream-Name: Token2 Key Manager
-          Upstream-Contact: Token2 Sarl <info@token2.com>
-          Source: https://github.com/token2/librekeycompanion_desktop
+          Upstream-Contact: Token2 Sarl <support@token2.com>
+          Source: https://github.com/token2/fido2-manage
 
           Files: *
           Copyright: $(date +%Y) Token2 Sarl, Switzerland
@@ -297,7 +305,7 @@ jobs:
 
             * Token2 Key Manager release $VER.
 
-           -- Token2 Sarl <info@token2.com>  $(date -R)
+           -- Token2 Sarl <support@token2.com>  $(date -R)
           EOF
           gzip -9n "$DOCDIR/changelog.Debian"
           chmod 0644 "$DOCDIR/copyright" "$DOCDIR/changelog.Debian.gz"
@@ -334,7 +342,7 @@ jobs:
             --architecture ${{ matrix.rpmarch }} \
             --license BSD-2-Clause \
             --vendor "Token2 Sarl" \
-            --maintainer "Token2 Sarl <info@token2.com>" \
+            --maintainer "Token2 Sarl <support@token2.com>" \
             --url "https://www.token2.com" \
             --category "Applications/System" \
             --rpm-summary "Token2 Key Manager - fido2-manage GUI with PIV and OTP" \
